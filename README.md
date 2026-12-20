@@ -1,6 +1,6 @@
 # LiteKeep
 
-A karakeep fork, focusing on serverless. LiteKeep is a read-it-later bookmarking app for links, notes, images, and PDFs with full-text search, highlights, lists, RSS feeds, rules, and optional AI tagging and summarization, running on Cloudflare Workers (including the Free plan) with D1, R2, Queues, Browser Run, Vectorize, and Workers AI.
+A karakeep fork, focusing on serverless. LiteKeep is a read-it-later bookmarking app for links, notes, images, and PDFs with full-text search, highlights, lists, RSS feeds, rules, and optional AI tagging and summarization, running on Cloudflare Workers (including the Free plan) with D1, R2, Queues, Browser Run, Vectorize, and Workers AI, as well as Vercel and Netlify.
 
 ## Usage
 
@@ -23,6 +23,13 @@ Optional external env vars override Cloudflare bindings (see [providers.ts](pack
 - Storage: `S3_ENDPOINT`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` (overrides `ASSETS_BUCKET`)
 - Queues: `QUEUE_HTTP_URL`, `QUEUE_AUTH_TOKEN`, `QUEUE_WEBHOOK_SECRET`, `QUEUE_HEADERS` (overrides `QUEUE`; delivers to `POST /api/internal/queue`)
 - Optional services: `VECTOR_STORE_*` (`VECTORIZE`), `IMAGES_HTTP_URL` / `IMAGES_AUTH_TOKEN` (`IMAGES`), `REDIS_REST_*` (`RATE_LIMITER`)
+
+### Deploy to Vercel or Netlify
+
+LiteKeep also includes Vercel (`vercel.json`, `api/`, `apps/vercel`) and Netlify (`netlify.toml`, `apps/netlify`) deployments serving the same web UI and Hono API:
+
+- **Vercel (Hobby):** connect the repo and set `BETTER_AUTH_SECRET`, `CRON_SECRET` (daily `0 0 * * *` cron calls `/api/internal/cron`), and a libSQL database (`TURSO_DATABASE_URL` / `TURSO_AUTH_TOKEN` from Turso Marketplace or `LIBSQL_*`). `BLOB_READ_WRITE_TOKEN` enables Vercel Blob, Vercel Queues handles jobs (with `waitUntil` fallback locally), and `KV_REST_API_*` / `UPSTASH_REDIS_REST_*` / `QSTASH_TOKEN` are recognized automatically.
+- **Netlify (Free):** connect the repo and set `BETTER_AUTH_SECRET` and a libSQL database (`TURSO_DATABASE_URL` / `TURSO_AUTH_TOKEN` or `LIBSQL_*`). Netlify Blobs, Background Functions, and `@hourly`/`@daily` Scheduled Functions work without extra extensions, and `UPSTASH_REDIS_REST_*` / `QSTASH_TOKEN` are recognized automatically.
 
 ### Local Development
 

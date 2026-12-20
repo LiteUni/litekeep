@@ -73,6 +73,7 @@ export interface R2ObjectsBinding {
 }
 
 export interface R2BucketBinding {
+  readonly providerName?: string
   head(key: string): Promise<R2ObjectBinding | null>
   get(key: string, options?: R2GetOptionsBinding): Promise<R2ObjectBodyBinding | R2ObjectBinding | null>
   put(
@@ -90,6 +91,7 @@ export interface QueueMessageBinding<T = unknown> {
 }
 
 export interface QueueBinding<T = unknown> {
+  readonly providerName?: string
   send(body: T, options?: { delaySeconds?: number }): Promise<unknown>
   sendBatch(messages: Iterable<QueueMessageBinding<T>>): Promise<unknown>
 }
@@ -234,6 +236,8 @@ export interface LitekeepEnv {
   BROWSER_HEADERS?: string
   LIBSQL_URL?: string
   LIBSQL_AUTH_TOKEN?: string
+  TURSO_DATABASE_URL?: string
+  TURSO_AUTH_TOKEN?: string
   S3_ENDPOINT?: string
   S3_BUCKET?: string
   S3_REGION?: string
@@ -245,6 +249,9 @@ export interface LitekeepEnv {
   QUEUE_AUTH_TOKEN?: string
   QUEUE_WEBHOOK_SECRET?: string
   QUEUE_HEADERS?: string
+  QSTASH_URL?: string
+  QSTASH_TOKEN?: string
+  CRON_SECRET?: string
   VECTOR_STORE_URL?: string
   VECTOR_STORE_API_KEY?: string
   VECTOR_STORE_COLLECTION?: string
@@ -252,6 +259,27 @@ export interface LitekeepEnv {
   IMAGES_AUTH_TOKEN?: string
   REDIS_REST_URL?: string
   REDIS_REST_TOKEN?: string
+  UPSTASH_REDIS_REST_URL?: string
+  UPSTASH_REDIS_REST_TOKEN?: string
+  KV_REST_API_URL?: string
+  KV_REST_API_TOKEN?: string
+  BLOB_READ_WRITE_TOKEN?: string
+  BLOB_STORE_ID?: string
+  BLOB_ACCESS?: string
+  VERCEL?: string
+  VERCEL_URL?: string
+  VERCEL_PROJECT_PRODUCTION_URL?: string
+  VERCEL_OIDC_TOKEN?: string
+  VERCEL_QUEUE_TOPIC?: string
+  VERCEL_QUEUE_DISABLED?: string
+  NETLIFY?: string
+  NETLIFY_BLOBS_CONTEXT?: string
+  NETLIFY_BLOBS_TOKEN?: string
+  NETLIFY_BLOBS_SITE_ID?: string
+  NETLIFY_BLOBS_STORE?: string
+  NETLIFY_SITE_ID?: string
+  URL?: string
+  DEPLOY_PRIME_URL?: string
   CRAWLER_JOB_TIMEOUT_SEC?: string
   CRAWLER_NAVIGATE_TIMEOUT_SEC?: string
   CRAWLER_CHALLENGE_WAIT_SEC?: string

@@ -22,6 +22,7 @@ import { feedsRoute } from './routes/feeds'
 import { healthRoute } from './routes/health'
 import { highlightsRoute } from './routes/highlights'
 import { importSessionsRoute } from './routes/import-sessions'
+import { internalCronRoute } from './routes/internal-cron'
 import { internalQueueRoute } from './routes/internal-queue'
 import { invitesRoute } from './routes/invites'
 import { listsRoute } from './routes/lists'
@@ -123,6 +124,7 @@ export function createApp(options: CreateAppOptions = {}) {
     .route('/api/health', healthRoute)
     .route('/api/version', versionRoute)
     .route('/api/internal/queue', internalQueueRoute)
+    .route('/api/internal/cron', internalCronRoute)
 
   app.use('/api/*', createContextMiddleware(options))
 

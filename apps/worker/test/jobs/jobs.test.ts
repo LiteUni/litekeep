@@ -321,7 +321,6 @@ describe('worker queue jobs and cron handlers', () => {
       {
         cron: '*/5 * * * *',
         scheduledTime: Date.parse('2026-12-20T01:00:00Z'),
-        noRetry: () => {},
       },
       harness.env,
     )
@@ -334,7 +333,6 @@ describe('worker queue jobs and cron handlers', () => {
       {
         cron: '0 0 * * *',
         scheduledTime: Date.parse('2026-12-20T00:00:00Z'),
-        noRetry: () => {},
       },
       harness.env,
     )

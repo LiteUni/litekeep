@@ -63,29 +63,8 @@ function isTrustedProxy(address: ParsedAddress, proxies: ParsedCidr[]): boolean 
   })
 }
 
-/** Resolves the client IP prioritizing CF-Connecting-IP, then X-Forwarded-For walked from the right */
-export function getClientIp(
-  headers: Headers | undefined,
-  proxies: ParsedCidr[] = buildTrustedProxies(getServerConfig().trustedProxies),
-  remoteAddress?: string | null,
-): string | null {
-  const cfIp = headers?.get('cf-connecting-ip')
-  if (cfIp !== undefined && cfIp !== null && cfIp.trim().length > 0) {
-    const parsed = parseIpAddress(cfIp)
-    if (parsed !== null) {
-      return parsed.toString()
-    }
-  }
-
-  const forwardedFor = headers?.get('x-forwarded-for')
-  if (forwardedFor === undefined || forwardedFor === null || forwardedFor.length === 0) {
-    if (remoteAddress !== undefined && remoteAddress !== null && remoteAddress.length > 0) {
-      return parseIpAddress(remoteAddress)?.toString() ?? null
-    }
-    return null
-  }
-
-  const entries = forwardedFor.split(',')
+function resolveForwardedClientIp(headerValue: string, proxies: ParsedCidr[]): string | null {
+  const entries = headerValue.split(',')
   let rightMost: string | null = null
   for (let i = entries.length - 1; i >= 0; i--) {
     const parsed = parseIpAddress(entries[i])
@@ -99,4 +78,34 @@ export function getClientIp(
     rightMost ??= formatted
   }
   return rightMost
+}
+
+/** Resolves the client IP prioritizing CF-Connecting-IP, X-Nf-Client-Connection-Ip, X-Vercel-Forwarded-For, then X-Forwarded-For */
+export function getClientIp(
+  headers: Headers | undefined,
+  proxies: ParsedCidr[] = buildTrustedProxies(getServerConfig().trustedProxies),
+  remoteAddress?: string | null,
+): string | null {
+  const edgeHeaderNames = ['cf-connecting-ip', 'x-nf-client-connection-ip'] as const
+  for (const name of edgeHeaderNames) {
+    const value = headers?.get(name)
+    if (value !== undefined && value !== null && value.trim().length > 0) {
+      const parsed = parseIpAddress(value)
+      if (parsed !== null) {
+        return parsed.toString()
+      }
+    }
+  }
+
+  const forwardedHeader = ['x-vercel-forwarded-for', 'x-forwarded-for']
+    .map(name => headers?.get(name))
+    .find(value => value !== undefined && value !== null && value.trim().length > 0)
+  if (forwardedHeader === undefined || forwardedHeader === null) {
+    if (remoteAddress !== undefined && remoteAddress !== null && remoteAddress.length > 0) {
+      return parseIpAddress(remoteAddress)?.toString() ?? null
+    }
+    return null
+  }
+
+  return resolveForwardedClientIp(forwardedHeader, proxies)
 }

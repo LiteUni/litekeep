@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json.schemastore.org/package.json",
+  "name": "@liteuni/litekeep-vercel",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@hono/vercel": "^1.0.1",
+    "@liteuni/litekeep-core": "workspace:*",
+    "@liteuni/litekeep-shared": "workspace:*",
+    "@liteuni/litekeep-worker": "workspace:*",
+    "@vercel/blob": "2.9.0",
+    "@vercel/functions": "3.7.6",
+    "@vercel/queue": "0.12.0",
+    "hono": "^5.0.3"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261217.1",
+    "@types/node": "^26.6.12",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2"
+  }
+}

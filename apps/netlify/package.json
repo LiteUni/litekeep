@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json.schemastore.org/package.json",
+  "name": "@liteuni/litekeep-netlify",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@hono/netlify": "^1.0.2",
+    "@liteuni/litekeep-core": "workspace:*",
+    "@liteuni/litekeep-shared": "workspace:*",
+    "@liteuni/litekeep-worker": "workspace:*",
+    "@netlify/blobs": "^11.1.15",
+    "@netlify/functions": "7.1.0",
+    "hono": "^5.0.3"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261217.1",
+    "@types/node": "^26.6.12",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2"
+  }
+}

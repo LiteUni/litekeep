@@ -15,7 +15,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-function extractWebhookSecret(
+export function extractWebhookSecret(
   secretHeader: string | undefined,
   authorizationHeader: string | undefined,
 ): string | undefined {

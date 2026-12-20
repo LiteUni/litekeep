@@ -19,6 +19,8 @@ export default defineConfig({
       'packages/shared',
       'packages/core',
       'apps/worker',
+      nodeProject('vercel', 'apps/vercel', ['src/**/*.test.ts', 'test/**/*.test.ts']),
+      nodeProject('netlify', 'apps/netlify', ['src/**/*.test.ts', 'test/**/*.test.ts']),
       'apps/web',
       'apps/browser-extension',
       nodeProject('cli', 'apps/cli', ['src/**/*.test.ts', 'test/**/*.test.ts']),

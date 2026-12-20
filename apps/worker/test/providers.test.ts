@@ -412,4 +412,83 @@ describe('external provider wiring and internal queue route', () => {
     expect(await maintenanceRes.json()).toEqual({ ok: true })
     expect(calls.some(call => call.url.startsWith(`${s3Endpoint}/litekeep-test`))).toBe(true)
   })
+
+  it('excludes /api/internal/cron from OpenAPI, guards auth before DB, and runs scheduled modes', async () => {
+    const doc = getOpenApiDocument()
+    expect(Object.keys(doc.paths).some(path => path.includes('internal/cron'))).toBe(false)
+
+    const createDbSpy = vi.fn(() => {
+      throw new Error('createDb must not be called for rejected cron requests')
+    })
+    const guardedApp = createApp({ createDb: createDbSpy, enableLogging: false })
+    const cronSecret = 'cron-test-secret-0123456789'
+
+    const unconfiguredRes = await guardedApp.request(
+      'http://localhost:8787/api/internal/cron',
+      { method: 'GET' },
+      { ...baseExternalEnv, CRON_SECRET: undefined, LIBSQL_URL: undefined },
+    )
+    expect(unconfiguredRes.status).toBe(503)
+
+    const unauthorizedRes = await guardedApp.request(
+      'http://localhost:8787/api/internal/cron',
+      { method: 'GET', headers: { Authorization: 'Bearer wrong-secret' } },
+      { ...baseExternalEnv, CRON_SECRET: cronSecret, LIBSQL_URL: undefined },
+    )
+    expect(unauthorizedRes.status).toBe(401)
+
+    const invalidJobRes = await guardedApp.request(
+      'http://localhost:8787/api/internal/cron?job=weekly',
+      { method: 'GET', headers: { Authorization: `Bearer ${cronSecret}` } },
+      { ...baseExternalEnv, CRON_SECRET: cronSecret, LIBSQL_URL: undefined },
+    )
+    expect(invalidJobRes.status).toBe(400)
+    expect(createDbSpy).not.toHaveBeenCalled()
+
+    mockExternalServices()
+    const app = createApp({ enableLogging: false })
+
+    const allRes = await app.request(
+      'http://localhost:8787/api/internal/cron',
+      { method: 'GET', headers: { Authorization: `Bearer ${cronSecret}` } },
+      { ...baseExternalEnv, CRON_SECRET: cronSecret },
+    )
+    expect(allRes.status).toBe(200)
+    expect(await allRes.json()).toEqual({
+      ok: true,
+      job: 'all',
+      scheduledBackups: 0,
+      archivedImports: 0,
+      importProcessed: 0,
+      importReset: 0,
+      scheduledFeeds: 0,
+    })
+
+    const dailyRes = await app.request(
+      'http://localhost:8787/api/internal/cron?job=daily',
+      { method: 'POST', headers: { 'x-cron-secret': cronSecret } },
+      { ...baseExternalEnv, CRON_SECRET: cronSecret },
+    )
+    expect(dailyRes.status).toBe(200)
+    expect(await dailyRes.json()).toEqual({
+      ok: true,
+      job: 'daily',
+      scheduledBackups: 0,
+      archivedImports: 0,
+    })
+
+    const hourlyRes = await app.request(
+      'http://localhost:8787/api/internal/cron?job=hourly',
+      { method: 'GET', headers: { Authorization: `Bearer ${cronSecret}` } },
+      { ...baseExternalEnv, CRON_SECRET: cronSecret },
+    )
+    expect(hourlyRes.status).toBe(200)
+    expect(await hourlyRes.json()).toEqual({
+      ok: true,
+      job: 'hourly',
+      importProcessed: 0,
+      importReset: 0,
+      scheduledFeeds: 0,
+    })
+  })
 })

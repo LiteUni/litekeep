@@ -27,7 +27,7 @@ export interface S3StorageConfig {
 
 export type StorageProviderConfig =
   | S3StorageConfig
-  | { kind: 'cloudflare-r2'; binding: R2BucketBinding; providerName: 'Cloudflare R2' }
+  | { kind: 'cloudflare-r2'; binding: R2BucketBinding; providerName: string }
 
 export interface HttpQueueConfig {
   kind: 'http'
@@ -35,12 +35,12 @@ export interface HttpQueueConfig {
   authToken?: string
   webhookSecret?: string
   headers: Record<string, string>
-  providerName: 'HTTP Queue'
+  providerName: 'HTTP Queue' | 'Upstash QStash'
 }
 
 export type QueueProviderConfig =
   | HttpQueueConfig
-  | { kind: 'cloudflare-queues'; binding: QueueBinding; providerName: 'Cloudflare Queues' }
+  | { kind: 'cloudflare-queues'; binding: QueueBinding; providerName: string }
 
 export interface HttpVectorStoreConfig {
   kind: 'http'
@@ -69,7 +69,7 @@ export interface HttpRateLimiterConfig {
   kind: 'redis-rest'
   endpointUrl: string
   token?: string
-  providerName: 'Redis REST'
+  providerName: 'Redis REST' | 'Upstash Redis' | 'Vercel KV'
 }
 
 export type RateLimiterProviderConfig =
@@ -164,6 +164,8 @@ const optionalLibsqlUrl = z.preprocess(
 const databaseEnvShape = {
   LIBSQL_URL: optionalLibsqlUrl,
   LIBSQL_AUTH_TOKEN: optionalEnvString(),
+  TURSO_DATABASE_URL: optionalLibsqlUrl,
+  TURSO_AUTH_TOKEN: optionalEnvString(),
 }
 
 const storageEnvShape = {
@@ -188,6 +190,8 @@ const queueEnvShape = {
   QUEUE_AUTH_TOKEN: optionalEnvString(),
   QUEUE_WEBHOOK_SECRET: optionalEnvString(),
   QUEUE_HEADERS: queueHeadersSchema,
+  QSTASH_URL: optionalHttpUrl('QSTASH_URL', { trimTrailingSlash: true }),
+  QSTASH_TOKEN: optionalEnvString(),
 }
 
 const vectorStoreEnvShape = {
@@ -204,6 +208,10 @@ const imagesEnvShape = {
 const rateLimiterEnvShape = {
   REDIS_REST_URL: optionalHttpUrl('REDIS_REST_URL', { trimTrailingSlash: true }),
   REDIS_REST_TOKEN: optionalEnvString(),
+  UPSTASH_REDIS_REST_URL: optionalHttpUrl('UPSTASH_REDIS_REST_URL', { trimTrailingSlash: true }),
+  UPSTASH_REDIS_REST_TOKEN: optionalEnvString(),
+  KV_REST_API_URL: optionalHttpUrl('KV_REST_API_URL', { trimTrailingSlash: true }),
+  KV_REST_API_TOKEN: optionalEnvString(),
 }
 
 export const providersEnvShape = {
@@ -302,10 +310,28 @@ export function resolveLibsqlEndpoint(rawUrl: string, authToken?: string): { url
   return resolvedToken !== undefined ? { url: normalizedUrl, authToken: resolvedToken } : { url: normalizedUrl }
 }
 
+const queueTargetUrlSchema = z.object({
+  API_URL: optionalHttpUrl('API_URL', { trimTrailingSlash: true }),
+  PUBLIC_URL: optionalHttpUrl('PUBLIC_URL', { trimTrailingSlash: true }),
+})
+
+const defaultQstashBaseUrl = 'https://qstash.upstash.io'
+
 export function resolveDatabaseConfig(env: LitekeepEnv): DatabaseProviderConfig | null {
   const parsed = databaseEnvSchema.parse(env)
   if (parsed.LIBSQL_URL !== undefined) {
-    const endpoint = resolveLibsqlEndpoint(parsed.LIBSQL_URL, parsed.LIBSQL_AUTH_TOKEN)
+    const endpoint = resolveLibsqlEndpoint(parsed.LIBSQL_URL, parsed.LIBSQL_AUTH_TOKEN ?? parsed.TURSO_AUTH_TOKEN)
+    return {
+      kind: 'libsql',
+      ...endpoint,
+      providerName: 'Turso / libSQL',
+    }
+  }
+  if (parsed.TURSO_DATABASE_URL !== undefined) {
+    const endpoint = resolveLibsqlEndpoint(
+      parsed.TURSO_DATABASE_URL,
+      parsed.TURSO_AUTH_TOKEN ?? parsed.LIBSQL_AUTH_TOKEN,
+    )
     return {
       kind: 'libsql',
       ...endpoint,
@@ -359,7 +385,7 @@ export function resolveStorageConfig(env: LitekeepEnv): StorageProviderConfig | 
     return {
       kind: 'cloudflare-r2',
       binding: env.ASSETS_BUCKET,
-      providerName: 'Cloudflare R2',
+      providerName: env.ASSETS_BUCKET.providerName ?? 'Cloudflare R2',
     }
   }
   return null
@@ -381,11 +407,28 @@ export function resolveQueueConfig(env: LitekeepEnv): QueueProviderConfig | null
       providerName: 'HTTP Queue',
     }
   }
+  if (parsed.QSTASH_TOKEN !== undefined) {
+    const targetUrls = queueTargetUrlSchema.safeParse(env)
+    const targetBaseUrl = targetUrls.success ? (targetUrls.data.API_URL ?? targetUrls.data.PUBLIC_URL) : undefined
+    if (targetBaseUrl !== undefined) {
+      const qstashBaseUrl = parsed.QSTASH_URL ?? defaultQstashBaseUrl
+      // QStash strips its Authorization header before forwarding, so always carry a webhook secret
+      const webhookSecret = parsed.QUEUE_WEBHOOK_SECRET ?? parsed.QSTASH_TOKEN
+      return {
+        kind: 'http',
+        endpointUrl: `${qstashBaseUrl}/v2/publish/${targetBaseUrl}/api/internal/queue`,
+        authToken: parsed.QSTASH_TOKEN,
+        webhookSecret,
+        headers: parsed.QUEUE_HEADERS,
+        providerName: 'Upstash QStash',
+      }
+    }
+  }
   if (env.QUEUE !== undefined) {
     return {
       kind: 'cloudflare-queues',
       binding: env.QUEUE,
-      providerName: 'Cloudflare Queues',
+      providerName: env.QUEUE.providerName ?? 'Cloudflare Queues',
     }
   }
   return null
@@ -452,6 +495,22 @@ export function resolveRateLimiterConfig(env: LitekeepEnv): RateLimiterProviderC
       endpointUrl: parsed.REDIS_REST_URL,
       ...(parsed.REDIS_REST_TOKEN !== undefined ? { token: parsed.REDIS_REST_TOKEN } : {}),
       providerName: 'Redis REST',
+    }
+  }
+  if (parsed.UPSTASH_REDIS_REST_URL !== undefined) {
+    return {
+      kind: 'redis-rest',
+      endpointUrl: parsed.UPSTASH_REDIS_REST_URL,
+      ...(parsed.UPSTASH_REDIS_REST_TOKEN !== undefined ? { token: parsed.UPSTASH_REDIS_REST_TOKEN } : {}),
+      providerName: 'Upstash Redis',
+    }
+  }
+  if (parsed.KV_REST_API_URL !== undefined) {
+    return {
+      kind: 'redis-rest',
+      endpointUrl: parsed.KV_REST_API_URL,
+      ...(parsed.KV_REST_API_TOKEN !== undefined ? { token: parsed.KV_REST_API_TOKEN } : {}),
+      providerName: 'Vercel KV',
     }
   }
   if (env.RATE_LIMITER !== undefined) {

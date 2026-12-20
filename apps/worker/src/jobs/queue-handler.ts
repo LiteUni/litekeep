@@ -69,7 +69,19 @@ export async function dispatchQueueEnvelope(
   }
 }
 
-export async function handleQueueBatch(batch: MessageBatch, env: LitekeepEnv): Promise<void> {
+export interface QueueMessageLike {
+  readonly id: string
+  readonly body: unknown
+  readonly attempts: number
+  ack: () => void
+  retry: () => void
+}
+
+export interface QueueMessageBatch {
+  readonly messages: readonly QueueMessageLike[]
+}
+
+export async function handleQueueBatch(batch: QueueMessageBatch, env: LitekeepEnv): Promise<void> {
   logger.setLevel(getServerConfig(env).logLevel)
   await initEventLogger('worker', env)
 

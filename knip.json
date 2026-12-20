@@ -2,8 +2,14 @@
   "$schema": "https://unpkg.com/knip@latest/schema.json",
   "ignore": [".agents/skills/**"],
   "workspaces": {
+    ".": {
+      "entry": ["api/*.ts"]
+    },
     "apps/browser-extension": {
       "entry": ["src/content-scripts/singlefile-content-script.ts"]
+    },
+    "apps/netlify": {
+      "entry": ["src/functions/*.ts"]
     },
     "apps/worker": {
       "ignore": ["src/shims/re2.ts"]

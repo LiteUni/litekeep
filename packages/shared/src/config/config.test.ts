@@ -712,4 +712,127 @@ describe('provider config resolvers and binding precedence', () => {
       ),
     ).toThrow('Incomplete S3 storage configuration; missing: S3_BUCKET, S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY')
   })
+
+  it('resolves Turso, Upstash Redis, Vercel KV, QStash, and custom binding provider names', () => {
+    const bindings = makeProviderBindings()
+
+    expect(
+      resolveDatabaseConfig(
+        makeEnv({
+          TURSO_DATABASE_URL: 'libsql://app.turso.io',
+          TURSO_AUTH_TOKEN: 'turso-tok',
+          DB: bindings.db,
+        }),
+      ),
+    ).toEqual({
+      kind: 'libsql',
+      url: 'https://app.turso.io',
+      authToken: 'turso-tok',
+      providerName: 'Turso / libSQL',
+    })
+    expect(
+      resolveDatabaseConfig(
+        makeEnv({
+          LIBSQL_URL: 'libsql://primary.turso.io',
+          TURSO_DATABASE_URL: 'libsql://secondary.turso.io',
+          TURSO_AUTH_TOKEN: 'shared-tok',
+        }),
+      ),
+    ).toEqual({
+      kind: 'libsql',
+      url: 'https://primary.turso.io',
+      authToken: 'shared-tok',
+      providerName: 'Turso / libSQL',
+    })
+
+    expect(
+      resolveRateLimiterConfig(
+        makeEnv({
+          UPSTASH_REDIS_REST_URL: 'https://upstash.example.com/',
+          UPSTASH_REDIS_REST_TOKEN: 'up-tok',
+          KV_REST_API_URL: 'https://kv.example.com/',
+          KV_REST_API_TOKEN: 'kv-tok',
+        }),
+      ),
+    ).toEqual({
+      kind: 'redis-rest',
+      endpointUrl: 'https://upstash.example.com',
+      token: 'up-tok',
+      providerName: 'Upstash Redis',
+    })
+    expect(
+      resolveRateLimiterConfig(
+        makeEnv({
+          KV_REST_API_URL: 'https://kv.example.com/',
+          KV_REST_API_TOKEN: 'kv-tok',
+          RATE_LIMITER: bindings.rateLimiter,
+        }),
+      ),
+    ).toEqual({
+      kind: 'redis-rest',
+      endpointUrl: 'https://kv.example.com',
+      token: 'kv-tok',
+      providerName: 'Vercel KV',
+    })
+
+    expect(
+      resolveQueueConfig(
+        makeEnv({
+          QSTASH_TOKEN: 'qt-secret',
+          PUBLIC_URL: 'https://app.example.com/',
+          QUEUE_HEADERS: '{"X-Env":"prod"}',
+        }),
+      ),
+    ).toEqual({
+      kind: 'http',
+      endpointUrl: 'https://qstash.upstash.io/v2/publish/https://app.example.com/api/internal/queue',
+      authToken: 'qt-secret',
+      webhookSecret: 'qt-secret',
+      headers: { 'X-Env': 'prod' },
+      providerName: 'Upstash QStash',
+    })
+    expect(
+      resolveQueueConfig(
+        makeEnv({
+          QSTASH_URL: 'https://qstash-us-east-1.upstash.io/',
+          QSTASH_TOKEN: 'qt-secret',
+          QUEUE_WEBHOOK_SECRET: 'custom-hook-secret',
+          API_URL: 'https://api.example.com/',
+          PUBLIC_URL: 'https://app.example.com/',
+        }),
+      ),
+    ).toEqual({
+      kind: 'http',
+      endpointUrl: 'https://qstash-us-east-1.upstash.io/v2/publish/https://api.example.com/api/internal/queue',
+      authToken: 'qt-secret',
+      webhookSecret: 'custom-hook-secret',
+      headers: {},
+      providerName: 'Upstash QStash',
+    })
+    expect(
+      resolveQueueConfig(
+        makeEnv({
+          QSTASH_TOKEN: 'qt-secret',
+          QUEUE: bindings.queue,
+        }),
+      ),
+    ).toEqual({
+      kind: 'cloudflare-queues',
+      binding: bindings.queue,
+      providerName: 'Cloudflare Queues',
+    })
+
+    const blobBinding = { ...bindings.bucket, providerName: 'Vercel Blob' }
+    expect(resolveStorageConfig(makeEnv({ ASSETS_BUCKET: blobBinding }))).toEqual({
+      kind: 'cloudflare-r2',
+      binding: blobBinding,
+      providerName: 'Vercel Blob',
+    })
+    const queueBinding = { ...bindings.queue, providerName: 'Vercel Queues' }
+    expect(resolveQueueConfig(makeEnv({ QUEUE: queueBinding }))).toEqual({
+      kind: 'cloudflare-queues',
+      binding: queueBinding,
+      providerName: 'Vercel Queues',
+    })
+  })
 })
