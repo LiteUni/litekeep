@@ -1,3 +1,4 @@
+import type { TagInferenceResult } from './inferenceClient'
 import type { Bookmark, ComparisonResult } from './types'
 import process from 'node:process'
 import chalk from 'chalk'
@@ -24,48 +25,43 @@ interface VoteCounters {
   total: number
 }
 
-async function runComparisonForBookmark(bookmark: Bookmark, isExistingMode: boolean): Promise<ComparisonResult | null> {
-  let model1Tags: string[]
+async function runModelTaggingOrReport(bookmark: Bookmark, modelName: string): Promise<TagInferenceResult | null> {
   try {
-    model1Tags = await runTaggingForModel(
-      bookmark,
-      createInferenceClient(config.MODEL1_NAME),
-      'english',
-      config.INFERENCE_CONTEXT_LENGTH,
-    )
+    return await runTaggingForModel(bookmark, createInferenceClient(modelName), {
+      modelName,
+      lang: 'english',
+      contextLength: config.INFERENCE_CONTEXT_LENGTH,
+    })
   } catch (error) {
     clearProgress()
-    displayError(`${config.MODEL1_NAME} failed: ${error instanceof Error ? error.message : String(error)}`)
+    displayError(`${modelName} failed: ${error instanceof Error ? error.message : String(error)}`)
+    return null
+  }
+}
+
+async function runComparisonForBookmark(bookmark: Bookmark, isExistingMode: boolean): Promise<ComparisonResult | null> {
+  const model1Result = await runModelTaggingOrReport(bookmark, config.MODEL1_NAME)
+  if (model1Result === null) {
     return null
   }
 
-  let model2Tags: string[]
-  if (isExistingMode) {
-    model2Tags = bookmark.tags.filter(t => t.attachedBy === 'ai').map(t => t.name)
-  } else {
-    const model2Name = config.MODEL2_NAME!
-    try {
-      model2Tags = await runTaggingForModel(
-        bookmark,
-        createInferenceClient(model2Name),
-        'english',
-        config.INFERENCE_CONTEXT_LENGTH,
-      )
-    } catch (error) {
-      clearProgress()
-      displayError(`${model2Name} failed: ${error instanceof Error ? error.message : String(error)}`)
-      return null
-    }
+  const model2Label = isExistingMode ? 'Existing AI Tags' : config.MODEL2_NAME!
+  const model2Result = isExistingMode
+    ? { tags: bookmark.tags.filter(t => t.attachedBy === 'ai').map(t => t.name) }
+    : await runModelTaggingOrReport(bookmark, config.MODEL2_NAME!)
+  if (model2Result === null) {
+    return null
   }
 
-  const model2Label = isExistingMode ? 'Existing AI Tags' : config.MODEL2_NAME!
   const modelAIsModel1 = Math.random() < 0.5
   return {
     bookmark,
     modelA: modelAIsModel1 ? config.MODEL1_NAME : model2Label,
-    modelATags: modelAIsModel1 ? model1Tags : model2Tags,
+    modelATags: modelAIsModel1 ? model1Result.tags : model2Result.tags,
+    modelAUsage: modelAIsModel1 ? model1Result : model2Result,
     modelB: modelAIsModel1 ? model2Label : config.MODEL1_NAME,
-    modelBTags: modelAIsModel1 ? model2Tags : model1Tags,
+    modelBTags: modelAIsModel1 ? model2Result.tags : model1Result.tags,
+    modelBUsage: modelAIsModel1 ? model2Result : model1Result,
   }
 }
 

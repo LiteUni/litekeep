@@ -1,6 +1,5 @@
 import type { AuthedContext } from '../../src/context/index'
 import type { Matcher } from '@liteuni/litekeep-shared/schemas/search'
-import { getInMemoryDB } from '@liteuni/litekeep-db'
 import {
   bookmarkAssets,
   bookmarkLinks,
@@ -18,12 +17,14 @@ import {
 import { BookmarkTypes } from '@liteuni/litekeep-shared/schemas/bookmarks'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { getBookmarkIdsFromMatcher } from '../../src/search/index'
+import { createTestEnv, getTestDB, resetTestDB } from '../test-utils'
 
 let mockCtx: AuthedContext
 let testUserId: string
 
 beforeEach(async () => {
-  const db = getInMemoryDB(true)
+  await resetTestDB()
+  const db = getTestDB()
   testUserId = 'test-user'
 
   await db.insert(users).values([
@@ -222,6 +223,7 @@ beforeEach(async () => {
 
   mockCtx = {
     db,
+    env: createTestEnv(),
     user: {
       id: testUserId,
       name: 'Test User',

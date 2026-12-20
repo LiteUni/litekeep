@@ -14,7 +14,7 @@ import {
   MAX_NUM_IMPORT_SESSION_RESULTS_PER_PAGE,
   zCreateImportSessionRequestSchema,
 } from '@liteuni/litekeep-shared/schemas/import-sessions'
-import { and, count, eq, gt, lte } from 'drizzle-orm'
+import { and, count, eq, exists, gt, lte } from 'drizzle-orm'
 import { z } from 'zod'
 import { actorFromContext, actorUserId, assertOwnership, authorize } from '../auth/actor'
 import { assertApiKeyScope } from '../auth/scopes'
@@ -112,63 +112,63 @@ class ImportSessionsRepository {
 
     let archivedCount = 0
     for (const session of sessions) {
-      const archived = this.db.transaction(
-        tx => {
-          const statusCounts = tx
-            .select({
-              status: importStagingBookmarks.status,
-              count: count(),
-            })
-            .from(importStagingBookmarks)
-            .where(eq(importStagingBookmarks.importSessionId, session.id))
-            .groupBy(importStagingBookmarks.status)
-            .all()
+      const statusCounts = await this.db
+        .select({
+          status: importStagingBookmarks.status,
+          count: count(),
+        })
+        .from(importStagingBookmarks)
+        .where(eq(importStagingBookmarks.importSessionId, session.id))
+        .groupBy(importStagingBookmarks.status)
 
-          const stats = {
-            totalBookmarks: 0,
-            completedBookmarks: 0,
-            failedBookmarks: 0,
-            pendingBookmarks: 0,
-            processingBookmarks: 0,
-          }
+      const stats = {
+        totalBookmarks: 0,
+        completedBookmarks: 0,
+        failedBookmarks: 0,
+        pendingBookmarks: 0,
+        processingBookmarks: 0,
+      }
 
-          for (const { status, count: itemCount } of statusCounts) {
-            stats.totalBookmarks += itemCount
-            switch (status) {
-              case 'pending':
-                stats.pendingBookmarks += itemCount
-                break
-              case 'processing':
-                stats.processingBookmarks += itemCount
-                break
-              case 'completed':
-                stats.completedBookmarks += itemCount
-                break
-              case 'failed':
-                stats.failedBookmarks += itemCount
-                break
-            }
-          }
+      for (const { status, count: itemCount } of statusCounts) {
+        stats.totalBookmarks += itemCount
+        switch (status) {
+          case 'pending':
+            stats.pendingBookmarks += itemCount
+            break
+          case 'processing':
+            stats.processingBookmarks += itemCount
+            break
+          case 'completed':
+            stats.completedBookmarks += itemCount
+            break
+          case 'failed':
+            stats.failedBookmarks += itemCount
+            break
+        }
+      }
 
-          const result = tx
-            .update(importSessions)
-            .set({ status: 'archived', ...stats })
-            .where(and(eq(importSessions.id, session.id), eq(importSessions.status, 'completed')))
-            .returning({ id: importSessions.id })
-            .all()
-
-          if (result.length === 0) {
-            return false
-          }
-
-          tx.delete(importStagingBookmarks).where(eq(importStagingBookmarks.importSessionId, session.id)).run()
-          tx.delete(importSessionBookmarks).where(eq(importSessionBookmarks.importSessionId, session.id)).run()
-          return true
-        },
-        { behavior: 'immediate' },
+      const archivedSession = exists(
+        this.db
+          .select({ id: importSessions.id })
+          .from(importSessions)
+          .where(and(eq(importSessions.id, session.id), eq(importSessions.status, 'archived'))),
       )
 
-      if (archived) {
+      const [updated] = await this.db.batch([
+        this.db
+          .update(importSessions)
+          .set({ status: 'archived', ...stats })
+          .where(and(eq(importSessions.id, session.id), eq(importSessions.status, 'completed')))
+          .returning({ id: importSessions.id }),
+        this.db
+          .delete(importStagingBookmarks)
+          .where(and(eq(importStagingBookmarks.importSessionId, session.id), archivedSession)),
+        this.db
+          .delete(importSessionBookmarks)
+          .where(and(eq(importSessionBookmarks.importSessionId, session.id), archivedSession)),
+      ])
+
+      if (updated.length > 0) {
         archivedCount++
       }
     }

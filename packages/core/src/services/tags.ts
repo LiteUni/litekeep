@@ -215,40 +215,36 @@ export class Tag {
       throw notFound('One or more tags not found')
     }
 
-    const { deletedTags, affectedBookmarks } = ctx.db.transaction(trx => {
-      const unlinked = trx
-        .delete(tagsOnBookmarks)
-        .where(and(inArray(tagsOnBookmarks.tagId, input.fromTagIds)))
-        .returning()
-        .all()
+    const unlinked = await ctx.db.select().from(tagsOnBookmarks).where(inArray(tagsOnBookmarks.tagId, input.fromTagIds))
 
-      if (unlinked.length > 0) {
-        trx
-          .insert(tagsOnBookmarks)
-          .values(
-            unlinked.map(u => ({
-              ...u,
-              tagId: input.intoTagId,
-            })),
-          )
-          .onConflictDoNothing()
-          .run()
-      }
+    const deleteOldLinksStmt = ctx.db.delete(tagsOnBookmarks).where(inArray(tagsOnBookmarks.tagId, input.fromTagIds))
+    const deleteTagsStmt = ctx.db
+      .delete(bookmarkTags)
+      .where(and(inArray(bookmarkTags.id, input.fromTagIds), eq(bookmarkTags.userId, ctx.user.id)))
+      .returning({ id: bookmarkTags.id })
 
-      const deleted = trx
-        .delete(bookmarkTags)
-        .where(and(inArray(bookmarkTags.id, input.fromTagIds), eq(bookmarkTags.userId, ctx.user.id)))
-        .returning({ id: bookmarkTags.id })
-        .all()
+    let deletedTags: { id: string }[]
+    if (unlinked.length > 0) {
+      const insertNewLinksStmt = ctx.db
+        .insert(tagsOnBookmarks)
+        .values(
+          unlinked.map(u => ({
+            ...u,
+            tagId: input.intoTagId,
+          })),
+        )
+        .onConflictDoNothing()
+      const [, , deleted] = await ctx.db.batch([deleteOldLinksStmt, insertNewLinksStmt, deleteTagsStmt])
+      deletedTags = deleted
+    } else {
+      const [, deleted] = await ctx.db.batch([deleteOldLinksStmt, deleteTagsStmt])
+      deletedTags = deleted
+    }
 
-      return {
-        deletedTags: deleted,
-        affectedBookmarks: unlinked.map(u => u.bookmarkId),
-      }
-    })
+    const affectedBookmarks = unlinked.map(u => u.bookmarkId)
 
     try {
-      await Promise.all(affectedBookmarks.map(async id => triggerSearchReindex(id, { groupId: ctx.user.id })))
+      await Promise.all(affectedBookmarks.map(async id => triggerSearchReindex(ctx.env, id, { groupId: ctx.user.id })))
     } catch (e) {
       console.error('Failed to reindex affected bookmarks', e)
     }
@@ -275,7 +271,9 @@ export class Tag {
     }
 
     await Promise.all(
-      affectedBookmarks.map(async ({ bookmarkId }) => triggerSearchReindex(bookmarkId, { groupId: this.ctx.user.id })),
+      affectedBookmarks.map(async ({ bookmarkId }) =>
+        triggerSearchReindex(this.ctx.env, bookmarkId, { groupId: this.ctx.user.id }),
+      ),
     )
   }
 
@@ -301,7 +299,7 @@ export class Tag {
         await Promise.all(
           affectedBookmarks
             .map(b => b.bookmarkId)
-            .map(async id => triggerSearchReindex(id, { groupId: this.ctx.user.id })),
+            .map(async id => triggerSearchReindex(this.ctx.env, id, { groupId: this.ctx.user.id })),
         )
       } catch (e) {
         console.error('Failed to reindex affected bookmarks', e)

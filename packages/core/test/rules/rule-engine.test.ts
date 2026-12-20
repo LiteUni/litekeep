@@ -6,7 +6,6 @@ import type {
   RuleEngineEvent,
   RuleEngineRule,
 } from '@liteuni/litekeep-shared/schemas/rules'
-import { getInMemoryDB } from '@liteuni/litekeep-db'
 import {
   bookmarkLinks,
   bookmarkLists,
@@ -25,7 +24,7 @@ import { and, eq } from 'drizzle-orm'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { buildCrawlIdempotencyKey, queuePriority } from '../../src/queues/index'
 import { RuleEngine } from '../../src/rules/index'
-import { getTestQueueMocks, resetTestQueueMocks } from '../test-utils'
+import { createTestEnv, getTestDB, getTestQueueMocks, resetTestDB, resetTestQueueMocks } from '../test-utils'
 
 describe('ruleEngine', () => {
   let db: TestDB
@@ -63,7 +62,8 @@ describe('ruleEngine', () => {
 
   beforeEach(async () => {
     resetTestQueueMocks()
-    db = getInMemoryDB(true)
+    await resetTestDB()
+    db = getTestDB()
 
     ;[userId] = (
       await db.insert(users).values({ name: 'Test User', email: 'test@test.com' }).returning({ id: users.id })
@@ -72,6 +72,7 @@ describe('ruleEngine', () => {
     ctx = {
       user: { id: userId, role: 'user' },
       db,
+      env: createTestEnv(),
       req: { ip: null },
     }
 
@@ -536,7 +537,7 @@ describe('ruleEngine', () => {
         archiveFullPage: true,
         offlineCopiesOnly: true,
       }
-      expect(getTestQueueMocks().LowPriorityCrawlerQueue.enqueue).toHaveBeenCalledWith(expectedPayload, {
+      expect(getTestQueueMocks().LowPriorityCrawlerQueue.enqueue).toHaveBeenCalledWith(ctx.env, expectedPayload, {
         groupId: userId,
         priority: queuePriority.low,
         idempotencyKey: buildCrawlIdempotencyKey(expectedPayload),

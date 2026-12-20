@@ -1,10 +1,12 @@
 export {
+  buildMimeMessage,
   buildProblemReportEmail,
-  createEmailTransporter,
+  isEmailConfigured,
+  sendEmail,
   sendInviteEmail,
   sendListInvitationEmail,
   sendPasswordResetEmail,
   sendProblemReportEmail,
   sendVerificationEmail,
 } from './email'
-export type { ProblemReportEmail } from './email'
+export type { EmailMessageInput, ProblemReportEmail } from './email'

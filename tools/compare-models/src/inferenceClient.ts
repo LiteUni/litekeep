@@ -1,7 +1,13 @@
-import type { InferenceClient, OpenAIInferenceConfig } from '@liteuni/litekeep-shared/inference'
-import { OpenAIInferenceClient } from '@liteuni/litekeep-shared/inference'
+import type { InferenceClient, OpenAIInferenceConfig, PromptMessages } from '@liteuni/litekeep-shared/inference'
+import { OpenAIInferenceClient, parseJsonFromLlmResponse } from '@liteuni/litekeep-shared/inference'
 import { z } from 'zod'
 import { config } from './config'
+
+export interface TagInferenceResult {
+  tags: string[]
+  promptTokens?: number
+  cachedTokens?: number
+}
 
 export function createInferenceClient(modelName: string): InferenceClient {
   const inferenceConfig: OpenAIInferenceConfig = {
@@ -20,19 +26,29 @@ export function createInferenceClient(modelName: string): InferenceClient {
   return new OpenAIInferenceClient(inferenceConfig)
 }
 
-export async function inferTags(inferenceClient: InferenceClient, prompt: string): Promise<string[]> {
+export async function inferTags(
+  inferenceClient: InferenceClient,
+  messages: PromptMessages,
+  cacheKey: string,
+): Promise<TagInferenceResult> {
   const tagsSchema = z.object({
     tags: z.array(z.string()),
   })
 
-  const response = await inferenceClient.inferFromText(prompt, {
+  const response = await inferenceClient.inferFromText(messages.user, {
     schema: tagsSchema,
+    systemPrompt: messages.system,
+    cacheKey,
   })
 
-  const parsed = tagsSchema.safeParse(JSON.parse(response.response))
+  const parsed = tagsSchema.safeParse(parseJsonFromLlmResponse(response.response))
   if (!parsed.success) {
     throw new Error(`Failed to parse model response: ${parsed.error.message}`)
   }
 
-  return parsed.data.tags
+  return {
+    tags: parsed.data.tags,
+    promptTokens: response.promptTokens,
+    cachedTokens: response.cachedTokens,
+  }
 }

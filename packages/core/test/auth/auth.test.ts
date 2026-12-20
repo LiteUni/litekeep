@@ -1,6 +1,5 @@
 import type { CustomTestContext } from '../test-utils'
 import { accounts, users } from '@liteuni/litekeep-db/schema'
-import serverConfig from '@liteuni/litekeep-shared/config'
 import bcrypt from 'bcryptjs'
 import { eq } from 'drizzle-orm'
 import { beforeEach, describe, expect, it } from 'vitest'
@@ -13,7 +12,7 @@ import {
   verifyPasswordHash,
   verifyUserPassword,
 } from '../../src/auth/index'
-import { createTestUser, defaultBeforeEach } from '../test-utils'
+import { createTestEnv, createTestUser, defaultBeforeEach } from '../test-utils'
 
 beforeEach<CustomTestContext>(defaultBeforeEach(false))
 
@@ -25,16 +24,50 @@ async function getCredentialAccounts(db: CustomTestContext['db'], userId: string
   return db.select().from(accounts).where(eq(accounts.userId, userId))
 }
 
+const pbkdf2HashPattern = /^pbkdf2:sha256:100000:([^:]+):([^:]+)$/
+
+describe('hashPassword', () => {
+  it('encodes a 16-byte salt and 32-byte key as pbkdf2:sha256:100000', async () => {
+    const hash1 = await hashPassword('pass1234')
+    const hash2 = await hashPassword('pass1234')
+    expect(hash1).not.toContain('pass1234')
+    expect(hash1).not.toBe(hash2)
+    const match = pbkdf2HashPattern.exec(hash1)
+    expect(match).not.toBeNull()
+    expect(atob(match![1])).toHaveLength(16)
+    expect(atob(match![2])).toHaveLength(32)
+  })
+})
+
 describe('verifyPasswordHash', () => {
-  it('accepts the right password for a plain bcrypt hash', async () => {
+  it('accepts the right password for a pbkdf2 hash', async () => {
     const hash = await hashPassword('pass1234')
-    expect(hash).not.toContain('pass1234')
-    expect(hash.startsWith('bcrypt-salted:')).toBe(false)
     expect(await verifyPasswordHash(hash, 'pass1234')).toBe(true)
   })
 
-  it('rejects the wrong password for a plain bcrypt hash', async () => {
+  it('rejects the wrong password for a pbkdf2 hash', async () => {
     const hash = await hashPassword('pass1234')
+    expect(await verifyPasswordHash(hash, 'wrongpass')).toBe(false)
+  })
+
+  it('rejects malformed pbkdf2 hashes', async () => {
+    const valid = await hashPassword('pass1234')
+    const [, , , salt, key] = valid.split(':')
+    expect(await verifyPasswordHash('pbkdf2:sha256:100000:onlysalt', 'pass1234')).toBe(false)
+    expect(await verifyPasswordHash(`pbkdf2:sha256:0:${salt}:${key}`, 'pass1234')).toBe(false)
+    expect(await verifyPasswordHash(`pbkdf2:sha256:1e5:${salt}:${key}`, 'pass1234')).toBe(false)
+    expect(await verifyPasswordHash(`pbkdf2:sha256:100000::${key}`, 'pass1234')).toBe(false)
+    expect(await verifyPasswordHash(`pbkdf2:sha256:100000:${salt}:`, 'pass1234')).toBe(false)
+    expect(await verifyPasswordHash('pbkdf2:sha256:100000:!!!:@@@', 'pass1234')).toBe(false)
+  })
+
+  it('accepts the right password for a legacy raw bcrypt hash', async () => {
+    const hash = await bcrypt.hash('pass1234', 10)
+    expect(await verifyPasswordHash(hash, 'pass1234')).toBe(true)
+  })
+
+  it('rejects the wrong password for a legacy raw bcrypt hash', async () => {
+    const hash = await bcrypt.hash('pass1234', 10)
     expect(await verifyPasswordHash(hash, 'wrongpass')).toBe(false)
   })
 
@@ -94,7 +127,7 @@ describe('setUserPassword', () => {
     expect(await verifyUserPassword(db, user.id, 'oldpass123')).toBe(false)
   })
 
-  it<CustomTestContext>('replaces a legacy salted password with a plain bcrypt one', async ({ db }) => {
+  it<CustomTestContext>('replaces a legacy salted password with a pbkdf2 one', async ({ db }) => {
     const user = await createTestUser(db, {
       name: 'Legacy User',
       email: 'legacy-overwrite@test.com',
@@ -111,7 +144,7 @@ describe('setUserPassword', () => {
 
     const userAccounts = await getCredentialAccounts(db, user.id)
     expect(userAccounts).toHaveLength(1)
-    expect(userAccounts[0].password?.startsWith('bcrypt-salted:')).toBe(false)
+    expect(userAccounts[0].password).toMatch(pbkdf2HashPattern)
     expect(await verifyUserPassword(db, user.id, 'newpass123')).toBe(true)
     expect(await verifyUserPassword(db, user.id, 'oldpass123')).toBe(false)
   })
@@ -245,14 +278,9 @@ describe('validatePassword', () => {
       password: 'pass1234',
     })
 
-    const originalValue = serverConfig.auth.disablePasswordAuth
-    serverConfig.auth.disablePasswordAuth = true
-    try {
-      await expect(async () => validatePassword('disabled@test.com', 'pass1234', db)).rejects.toThrow(
-        /Password authentication is currently disabled/,
-      )
-    } finally {
-      serverConfig.auth.disablePasswordAuth = originalValue
-    }
+    const env = createTestEnv({ DISABLE_PASSWORD_AUTH: 'true' })
+    await expect(async () => validatePassword('disabled@test.com', 'pass1234', db, env)).rejects.toThrow(
+      /Password authentication is currently disabled/,
+    )
   })
 })

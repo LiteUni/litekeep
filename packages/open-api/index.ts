@@ -4,9 +4,7 @@ import * as process from 'node:process'
 const specPath = './litekeep-openapi-spec.json'
 
 async function renderOpenApiSpec(): Promise<string> {
-  // Prevent @liteuni/litekeep-db/drizzle from opening a stray ./db.db when loading server routes
-  ;(globalThis as { __litekeepSqlite?: unknown }).__litekeepSqlite ??= {}
-  const { getOpenApiDocument } = await import('@liteuni/litekeep-server')
+  const { getOpenApiDocument } = await import('@liteuni/litekeep-worker')
   return JSON.stringify(getOpenApiDocument(), null, 2)
 }
 

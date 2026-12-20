@@ -1,39 +1,9 @@
-import path from 'node:path'
-import serverConfig from '@liteuni/litekeep-shared/config'
-import Database from 'better-sqlite3'
-import { drizzle } from 'drizzle-orm/better-sqlite3'
-import { migrate } from 'drizzle-orm/better-sqlite3/migrator'
-import dbConfig from './drizzle.config'
-import { instrumentDatabase } from './instrumentation'
+import type { DrizzleD1Database } from 'drizzle-orm/d1'
+import { drizzle } from 'drizzle-orm/d1'
 import * as schema from './schema'
-import { openSqliteDatabase } from './sqlite'
-import 'dotenv/config'
 
-function openDb() {
-  const sqlite = openSqliteDatabase(dbConfig.dbCredentials.url, {
-    readOnly: serverConfig.degradedMode,
-    walMode: serverConfig.database.walMode,
-    cacheSizeMb: serverConfig.database.cacheSizeMb,
-  })
-  if (serverConfig.tracing.enabled) {
-    instrumentDatabase(sqlite)
-  }
-  return sqlite
-}
+export type DB = DrizzleD1Database<typeof schema>
 
-const globalForDb = globalThis as { __litekeepSqlite?: Database.Database }
-const sqlite = (globalForDb.__litekeepSqlite ??= openDb())
-
-export const db = drizzle(sqlite, { schema })
-export type DB = typeof db
-
-export function getInMemoryDB(runMigrations: boolean) {
-  const mem = new Database(':memory:')
-  const memDb = drizzle(mem, { schema, logger: false })
-  if (runMigrations) {
-    migrate(memDb, {
-      migrationsFolder: path.resolve(import.meta.dirname, './drizzle'),
-    })
-  }
-  return memDb
+export function createDb(d1: D1Database): DB {
+  return drizzle(d1, { schema })
 }

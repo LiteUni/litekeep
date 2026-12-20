@@ -1,6 +1,7 @@
-import type { DB, LitekeepDBTransaction } from '@liteuni/litekeep-db'
+import type { DB } from '@liteuni/litekeep-db'
+import type { LitekeepEnv } from '@liteuni/litekeep-shared/config'
 import { assets, bookmarks } from '@liteuni/litekeep-db/schema'
-import serverConfig from '@liteuni/litekeep-shared/config'
+import { getServerConfig } from '@liteuni/litekeep-shared/config'
 import { QuotaApproved } from '@liteuni/litekeep-shared/storage-quota'
 import { count, eq, sql } from 'drizzle-orm'
 import { AppError } from '../errors/app-error'
@@ -22,7 +23,7 @@ export class StorageQuotaError extends AppError {
 }
 
 export class QuotaService {
-  static async canCreateBookmark(db: DB, userId: string): Promise<BookmarkQuotaCheckResult> {
+  static async canCreateBookmark(db: DB, userId: string, env?: LitekeepEnv): Promise<BookmarkQuotaCheckResult> {
     const user = await db.query.users.findFirst({
       where: (u, { eq: eqOp }) => eqOp(u.id, userId),
       columns: {
@@ -33,50 +34,28 @@ export class QuotaService {
       return { result: false, reason: 'User not found' }
     }
 
-    const effectiveQuota = user.bookmarkQuota ?? serverConfig.quotas.default.bookmarkLimit
+    const effectiveQuota = user.bookmarkQuota ?? getServerConfig(env).quotas.default.bookmarkLimit
     if (effectiveQuota === null) {
       return { result: true }
     }
 
     const [bookmarkCount] = await db.select({ value: count() }).from(bookmarks).where(eq(bookmarks.userId, userId))
 
-    return QuotaService.evaluateBookmarkQuota(effectiveQuota, bookmarkCount.value)
-  }
-
-  static canCreateBookmarkInTransaction(tx: LitekeepDBTransaction, userId: string): BookmarkQuotaCheckResult {
-    const user = tx.query.users
-      .findFirst({
-        where: (u, { eq: eqOp }) => eqOp(u.id, userId),
-        columns: {
-          bookmarkQuota: true,
-        },
-      })
-      .sync()
-    if (!user) {
-      return { result: false, reason: 'User not found' }
-    }
-
-    const effectiveQuota = user.bookmarkQuota ?? serverConfig.quotas.default.bookmarkLimit
-    if (effectiveQuota === null) {
-      return { result: true }
-    }
-
-    const [bookmarkCount] = tx.select({ value: count() }).from(bookmarks).where(eq(bookmarks.userId, userId)).all()
-
-    return QuotaService.evaluateBookmarkQuota(effectiveQuota, bookmarkCount.value)
-  }
-
-  private static evaluateBookmarkQuota(effectiveQuota: number, bookmarkCount: number): BookmarkQuotaCheckResult {
-    if (bookmarkCount >= effectiveQuota) {
+    if (bookmarkCount.value >= effectiveQuota) {
       return {
         result: false,
-        reason: `Bookmark quota exceeded (${bookmarkCount}/${effectiveQuota})`,
+        reason: `Bookmark quota exceeded (${bookmarkCount.value}/${effectiveQuota})`,
       }
     }
     return { result: true }
   }
 
-  static async checkStorageQuota(db: DB, userId: string, newAssetSize: number): Promise<QuotaApproved> {
+  static async checkStorageQuota(
+    db: DB,
+    userId: string,
+    newAssetSize: number,
+    env?: LitekeepEnv,
+  ): Promise<QuotaApproved> {
     const user = await db.query.users.findFirst({
       where: (u, { eq: eqOp }) => eqOp(u.id, userId),
       columns: {
@@ -87,7 +66,7 @@ export class QuotaService {
       throw new Error('User not found')
     }
 
-    const effectiveQuota = user.storageQuota ?? serverConfig.quotas.default.assetSizeBytes
+    const effectiveQuota = user.storageQuota ?? getServerConfig(env).quotas.default.assetSizeBytes
     if (effectiveQuota === null) {
       return QuotaApproved._create(userId, newAssetSize)
     }

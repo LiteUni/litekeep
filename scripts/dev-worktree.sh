@@ -1,19 +1,15 @@
 #!/usr/bin/env bash
 
-# Sets up and runs the dev env (server + web + workers) for a single git worktree,
+# Sets up and runs the local Cloudflare Workers dev env for a single git worktree,
 # without clashing with dev envs running from other worktrees on the same machine.
 #
 # Usage:
-#   devenv shell -- pnpm dev:worktree          # set up, migrate, then run until stopped
-#   devenv shell -- pnpm dev:worktree setup    # set up and migrate only
+#   devenv shell -- pnpm dev:worktree          # build web, migrate D1, run wrangler dev, seed
+#   devenv shell -- pnpm dev:worktree setup    # build web and migrate local D1 only
 #
 # Env overrides:
-#   PORT / WEB_PORT    Vite web port (default: first free port in 3100-3199)
-#   BACKEND_PORT       Hono API server port (default: first free port in 4100-4199)
-#   DEV_HOST           hostname the browser uses to reach the app (default: localhost)
-#
-# Scripts run through `node --import tsx` rather than the tsx CLI, because the tsx CLI
-# opens an IPC socket that sandboxes can block.
+#   PORT        wrangler dev port (default: first free port in 8787-8886)
+#   DEV_HOST    hostname the browser uses to reach the app (default: 127.0.0.1)
 
 set -euo pipefail
 
@@ -21,42 +17,11 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
 WORKTREE_ID="$(basename "$ROOT")"
-LOG_DIR="${TMPDIR:-/tmp}/litekeep-dev-$WORKTREE_ID"
+STATE_DIR="${TMPDIR:-/tmp}/litekeep-state-$WORKTREE_ID"
+LOG_FILE="${TMPDIR:-/tmp}/litekeep-dev-$WORKTREE_ID.log"
 
 log() {
     printf '==> %s\n' "$*"
-}
-
-setup() {
-    if [ ! -d node_modules ]; then
-        log "Installing dependencies"
-        pnpm install
-    fi
-
-    # A random secret per worktree keeps localhost sessions isolated across worktrees.
-    if ! grep -qs "^BETTER_AUTH_SECRET=" .env 2>/dev/null; then
-        log "Adding a random BETTER_AUTH_SECRET to .env"
-        echo "BETTER_AUTH_SECRET=$(node -e 'console.log(require("node:crypto").randomBytes(32).toString("hex"))')" >>.env
-    fi
-    if ! grep -qs "^DATA_DIR=" .env 2>/dev/null; then
-        log "Adding DATA_DIR to .env"
-        echo "DATA_DIR=$ROOT/data" >>.env
-    fi
-    for dir in apps/server apps/web apps/workers packages/db; do
-        if [ ! -e "$dir/.env" ]; then
-            ln -s "$ROOT/.env" "$dir/.env"
-        fi
-    done
-
-    if [ ! -d data ]; then
-        log "Applying the seed snapshot"
-        (cd tools/seed-snapshot && node --import tsx src/apply.ts)
-    fi
-
-    log "Migrating the database"
-    (cd packages/db && node --import tsx migrate.ts)
-    log "Migrating the queue"
-    (cd apps/workers && node --import tsx scripts/migrateQueue.ts)
 }
 
 port_in_use() {
@@ -73,121 +38,110 @@ pick_port() {
     done
 }
 
-SERVER_PID=""
-WEB_PID=""
-WORKERS_PID=""
+ensure_secret() {
+    if ! grep -qs "^BETTER_AUTH_SECRET=" apps/worker/.dev.vars 2>/dev/null; then
+        log "Creating apps/worker/.dev.vars with random BETTER_AUTH_SECRET"
+        local secret
+        secret="$(node -e 'console.log(require("node:crypto").randomBytes(32).toString("hex"))')"
+        printf 'BETTER_AUTH_SECRET=%s\n' "$secret" >>apps/worker/.dev.vars
+    fi
+}
+
+setup() {
+    if [ ! -d node_modules ]; then
+        log "Installing dependencies"
+        pnpm install
+    fi
+
+    ensure_secret
+
+    log "Building apps/web"
+    pnpm --filter @liteuni/litekeep-web run build
+
+    log "Applying local D1 migrations"
+    pnpm --filter @liteuni/litekeep-worker exec wrangler d1 migrations apply litekeep-db --local --persist-to "$STATE_DIR"
+}
+
+WORKER_PID=""
 
 cleanup() {
     trap - EXIT INT TERM
-    log "Stopping server, web, and workers"
-    if [ -n "$WEB_PID" ]; then kill -- "-$WEB_PID" 2>/dev/null || true; fi
-    if [ -n "$SERVER_PID" ]; then kill -- "-$SERVER_PID" 2>/dev/null || true; fi
-    if [ -n "$WORKERS_PID" ]; then kill -- "-$WORKERS_PID" 2>/dev/null || true; fi
+    log "Stopping wrangler dev"
+    if [ -n "$WORKER_PID" ]; then
+        kill -- "-$WORKER_PID" 2>/dev/null || true
+    fi
     wait 2>/dev/null || true
 }
 
-# Prints the tail of the log of whichever process died and exits.
-fail_if_dead() {
-    local name pid
-    for name in server web workers; do
-        case "$name" in
-            server) pid=$SERVER_PID ;;
-            web) pid=$WEB_PID ;;
-            workers) pid=$WORKERS_PID ;;
-        esac
-        if ! kill -0 "$pid" 2>/dev/null; then
-            log "The $name process exited. Last lines of $LOG_DIR/$name.log:"
-            tail -n 30 "$LOG_DIR/$name.log"
-            exit 1
-        fi
-    done
-}
-
 start() {
-    local web_port="${WEB_PORT:-${PORT:-}}"
-    if [ -z "$web_port" ]; then
-        web_port="$(pick_port 3100 3199)"
-        if [ -z "$web_port" ]; then
-            log "No free web port in 3100-3199"
+    local host="${DEV_HOST:-127.0.0.1}"
+    local port="${PORT:-}"
+    if [ -z "$port" ]; then
+        port="$(pick_port 8787 8886)"
+        if [ -z "$port" ]; then
+            log "No free port in 8787-8886"
             exit 1
         fi
-    elif port_in_use "$web_port"; then
-        log "Web port $web_port is already in use"
+    elif port_in_use "$port"; then
+        log "Port $port is already in use"
         exit 1
     fi
 
-    local backend_port="${BACKEND_PORT:-}"
-    if [ -z "$backend_port" ]; then
-        backend_port="$(pick_port 4100 4199)"
-        if [ -z "$backend_port" ]; then
-            log "No free backend port in 4100-4199"
-            exit 1
-        fi
-    elif port_in_use "$backend_port"; then
-        log "Backend port $backend_port is already in use"
-        exit 1
-    fi
-
-    local host="${DEV_HOST:-localhost}"
-    export BACKEND_PORT="$backend_port"
-    export PORT="$backend_port"
-    export PUBLIC_URL="http://$host:$web_port"
-
-    mkdir -p "$LOG_DIR"
+    local base_url="http://$host:$port"
     trap cleanup EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM
     set -m
 
-    log "Starting workers (log: $LOG_DIR/workers.log)"
-    (cd apps/workers && exec node --import tsx index.ts) >"$LOG_DIR/workers.log" 2>&1 &
-    WORKERS_PID=$!
+    log "Starting wrangler dev on $base_url (log: $LOG_FILE)"
+    (
+        cd apps/worker
+        exec pnpm exec wrangler dev --local --persist-to "$STATE_DIR" --ip "$host" --port "$port" --test-scheduled --var "PUBLIC_URL:$base_url" --var "API_URL:$base_url"
+    ) >"$LOG_FILE" 2>&1 &
+    WORKER_PID=$!
 
-    log "Starting server on port $backend_port (log: $LOG_DIR/server.log)"
-    (cd apps/server && exec node --import tsx src/index.ts) >"$LOG_DIR/server.log" 2>&1 &
-    SERVER_PID=$!
-
-    log "Starting web on port $web_port (log: $LOG_DIR/web.log)"
-    (cd apps/web && exec pnpm exec vite --host "$host" --port "$web_port" --strictPort) >"$LOG_DIR/web.log" 2>&1 &
-    WEB_PID=$!
-
-    log "Waiting for server and web"
-    local deadline=$((SECONDS + 120)) api_code web_code
+    log "Waiting for /api/health"
+    local deadline=$((SECONDS + 120)) api_code
     while :; do
-        fail_if_dead
-        api_code="$(curl -s -o /dev/null -m 10 -w '%{http_code}' "http://127.0.0.1:$backend_port/api/health" || true)"
-        web_code="$(curl -s -o /dev/null -m 10 -w '%{http_code}' "http://127.0.0.1:$web_port/" || true)"
-        if [ "$api_code" = 200 ] && [ "$web_code" = 200 ]; then
+        if ! kill -0 "$WORKER_PID" 2>/dev/null; then
+            log "wrangler dev exited. Last lines of $LOG_FILE:"
+            tail -n 30 "$LOG_FILE"
+            exit 1
+        fi
+        api_code="$(curl -s -o /dev/null -m 10 -w '%{http_code}' "$base_url/api/health" || true)"
+        if [ "$api_code" = 200 ]; then
             break
         fi
         if [ "$SECONDS" -ge "$deadline" ]; then
-            log "Services didn't become ready within 2 minutes (server: $api_code, web: $web_code)"
+            log "wrangler dev did not become ready within 2 minutes (status: $api_code)"
+            tail -n 30 "$LOG_FILE"
             exit 1
         fi
         sleep 1
     done
 
+    if [ ! -f "$STATE_DIR/.seeded" ]; then
+        log "Seeding sample data via @liteuni/litekeep-seed"
+        LITEKEEP_URL="$base_url" pnpm --filter @liteuni/litekeep-seed run start
+        touch "$STATE_DIR/.seeded"
+    fi
+
     cat <<EOF
 
-LiteKeep is ready at $PUBLIC_URL (API: http://127.0.0.1:$backend_port)
+LiteKeep is ready at $base_url
 
 Seed users (password: test1234):
-  test1@example.com  admin, 24 bookmarks, owns a shared list
-  test2@example.com  user, 7 bookmarks, collaborator on test1's list
-  test3@example.com  user, no data
+  test1@example.com  admin
+  test2@example.com  user
+  test3@example.com  user
 
 Logs:
-  $LOG_DIR/server.log
-  $LOG_DIR/web.log
-  $LOG_DIR/workers.log
+  $LOG_FILE
 
 Press Ctrl+C to stop.
 EOF
 
-    while :; do
-        fail_if_dead
-        sleep 2
-    done
+    wait "$WORKER_PID"
 }
 
 case "${1:-start}" in

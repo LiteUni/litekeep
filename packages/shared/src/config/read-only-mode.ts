@@ -1,6 +1,6 @@
 export interface ReadOnlyModeConfig {
   demoMode?: unknown
-  degradedMode: boolean
+  readOnlyMode?: boolean
 }
 
 export function getReadOnlyModeError(config: ReadOnlyModeConfig): string | null {
@@ -13,8 +13,8 @@ export function getReadOnlyModeError(config: ReadOnlyModeConfig): string | null 
   ) {
     return 'Mutations are not allowed in demo mode'
   }
-  if (config.degradedMode) {
-    return 'LiteKeep is degraded and in read-only mode'
+  if (config.readOnlyMode) {
+    return 'LiteKeep is in read-only mode'
   }
   return null
 }

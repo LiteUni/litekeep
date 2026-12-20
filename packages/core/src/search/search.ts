@@ -231,13 +231,13 @@ export async function getBookmarksConditionFromMatcher(
     case 'rssFeedName':
       return buildRssFeedNameMatcherCondition(db, userId, matcher)
     case 'archived':
-      return eq(bookmarks.archived, matcher.archived)
+      return matcher.archived ? sql`${bookmarks.archived} = 1` : sql`${bookmarks.archived} = 0`
     case 'url':
       return buildUrlMatcherCondition(db, matcher)
     case 'title':
       return buildTitleMatcherCondition(db, matcher)
     case 'favourited':
-      return eq(bookmarks.favourited, matcher.favourited)
+      return matcher.favourited ? sql`${bookmarks.favourited} = 1` : sql`${bookmarks.favourited} = 0`
     case 'brokenLinks':
       return buildBrokenLinksMatcherCondition(db, matcher.brokenLinks)
     case 'tagged':

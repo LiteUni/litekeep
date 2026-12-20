@@ -1,10 +1,11 @@
 import type { Actor, Authorized } from '../auth/actor'
 import type { AuthedContext } from '../context/context'
 import type { DB } from '@liteuni/litekeep-db'
+import type { LitekeepEnv } from '@liteuni/litekeep-shared/config'
 import type { ZFeed } from '@liteuni/litekeep-shared/schemas/feeds'
 import type { z } from 'zod'
 import { rssFeedsTable } from '@liteuni/litekeep-db/schema'
-import serverConfig from '@liteuni/litekeep-shared/config'
+import { getServerConfig } from '@liteuni/litekeep-shared/config'
 import { getApiKeyScope } from '@liteuni/litekeep-shared/schemas/api-keys'
 import { zNewFeedSchema, zUpdateFeedSchema } from '@liteuni/litekeep-shared/schemas/feeds'
 import { and, count, eq } from 'drizzle-orm'
@@ -18,9 +19,11 @@ export type Feed = typeof rssFeedsTable.$inferSelect
 
 export class FeedsService {
   private readonly db: DB
+  private readonly env?: LitekeepEnv
 
-  constructor(db: DB) {
+  constructor(db: DB, env?: LitekeepEnv) {
     this.db = db
+    this.env = env
   }
 
   async get(actor: Actor, id: string): Promise<Authorized<Feed>> {
@@ -38,7 +41,7 @@ export class FeedsService {
 
   async create(actor: Actor, input: z.infer<typeof zNewFeedSchema>): Promise<Feed> {
     const userId = actorUserId(actor)
-    const maxFeeds = serverConfig.feeds.maxRssFeedsPerUser
+    const maxFeeds = getServerConfig(this.env).feeds.maxRssFeedsPerUser
     const [{ feedCount }] = await this.db
       .select({ feedCount: count() })
       .from(rssFeedsTable)
@@ -105,42 +108,42 @@ export const feedsService = {
   async create(ctx: AuthedContext, rawInput: z.input<typeof zNewFeedSchema>): Promise<ZFeed> {
     assertApiKeyScope(ctx, getApiKeyScope('feeds', 'readwrite'))
     const input = parseInput(zNewFeedSchema, rawInput)
-    const svc = new FeedsService(ctx.db)
+    const svc = new FeedsService(ctx.db, ctx.env)
     return svc.create(actorFromContext(ctx), input)
   },
 
   async update(ctx: AuthedContext, rawInput: z.input<typeof zUpdateFeedSchema>): Promise<ZFeed> {
     assertApiKeyScope(ctx, getApiKeyScope('feeds', 'readwrite'))
     const input = parseInput(zUpdateFeedSchema, rawInput)
-    const svc = new FeedsService(ctx.db)
+    const svc = new FeedsService(ctx.db, ctx.env)
     const feed = await svc.get(actorFromContext(ctx), input.feedId)
     return svc.update(feed, input)
   },
 
   async get(ctx: AuthedContext, rawInput: { feedId: string }): Promise<ZFeed> {
     assertApiKeyScope(ctx, getApiKeyScope('feeds', 'read'))
-    const svc = new FeedsService(ctx.db)
+    const svc = new FeedsService(ctx.db, ctx.env)
     return svc.get(actorFromContext(ctx), rawInput.feedId)
   },
 
   async list(ctx: AuthedContext): Promise<{ feeds: ZFeed[] }> {
     assertApiKeyScope(ctx, getApiKeyScope('feeds', 'read'))
-    const svc = new FeedsService(ctx.db)
+    const svc = new FeedsService(ctx.db, ctx.env)
     const feeds = await svc.getAll(actorFromContext(ctx))
     return { feeds }
   },
 
   async delete(ctx: AuthedContext, rawInput: { feedId: string }): Promise<void> {
     assertApiKeyScope(ctx, getApiKeyScope('feeds', 'readwrite'))
-    const svc = new FeedsService(ctx.db)
+    const svc = new FeedsService(ctx.db, ctx.env)
     const feed = await svc.get(actorFromContext(ctx), rawInput.feedId)
     await svc.delete(feed)
   },
 
   async fetchNow(ctx: AuthedContext, rawInput: { feedId: string }): Promise<void> {
     assertApiKeyScope(ctx, getApiKeyScope('feeds', 'readwrite'))
-    const svc = new FeedsService(ctx.db)
+    const svc = new FeedsService(ctx.db, ctx.env)
     const feed = await svc.get(actorFromContext(ctx), rawInput.feedId)
-    await FeedQueue.enqueue({ feedId: feed.id })
+    await FeedQueue.enqueue(ctx.env, { feedId: feed.id })
   },
 }

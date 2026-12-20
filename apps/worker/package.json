@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json.schemastore.org/package.json",
+  "name": "@liteuni/litekeep-worker",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A karakeep fork, focusing on serverless",
+  "type": "module",
+  "exports": {
+    ".": "./src/app.ts"
+  },
+  "scripts": {
+    "build": "wrangler deploy --dry-run --outdir dist",
+    "dev": "wrangler dev --local",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@hono/zod-openapi": "^1.6.4",
+    "@liteuni/litekeep-core": "workspace:*",
+    "@liteuni/litekeep-db": "workspace:*",
+    "@liteuni/litekeep-shared": "workspace:*",
+    "@mozilla/readability": "^0.6.0",
+    "better-auth": "^1.7.31",
+    "cheerio": "^1.2.0",
+    "data-uri-to-buffer": "^8.0.0",
+    "defuddle": "0.19.13",
+    "dompurify": "^3.5.1",
+    "drizzle-orm": "^0.45.4",
+    "feed": "^6.0.0",
+    "fflate": "^0.8.4",
+    "file-type": "^22.4.0",
+    "hono": "^5.0.3",
+    "html-encoding-sniffer": "^7.0.0",
+    "html-entities": "^2.6.0",
+    "ipaddr.js": "^2.5.0",
+    "linkedom": "^0.18.15",
+    "metascraper": "^6.0.7",
+    "metascraper-amazon": "^6.0.8",
+    "metascraper-author": "^6.0.8",
+    "metascraper-date": "^6.0.8",
+    "metascraper-description": "^6.0.8",
+    "metascraper-image": "^6.0.8",
+    "metascraper-logo-favicon": "6.0.8",
+    "metascraper-publisher": "^6.0.8",
+    "metascraper-title": "^6.0.8",
+    "metascraper-url": "^6.0.8",
+    "metascraper-x": "^6.0.8",
+    "rss-parser": "^3.13.0",
+    "unpdf": "^3.1.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "^1.13.0",
+    "@cloudflare/workers-types": "^5.20261217.1",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2",
+    "wrangler": "^4.176.0"
+  }
+}

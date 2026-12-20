@@ -1,5 +1,3 @@
-import type { Context, SpanKind } from '@opentelemetry/api'
-
 export type TracingAttributeKey =
   | 'user.id'
   | 'user.role'
@@ -47,17 +45,52 @@ export type TracingAttributeKey =
 
 export type TracingAttributes = Partial<Record<TracingAttributeKey, string | number | boolean>>
 
+export type Attributes = Record<string, string | number | boolean | undefined>
+export type Context = Record<string, unknown>
+
+export const SpanKind = {
+  INTERNAL: 0,
+  SERVER: 1,
+  CLIENT: 2,
+  PRODUCER: 3,
+  CONSUMER: 4,
+} as const
+type SpanKindValue = (typeof SpanKind)[keyof typeof SpanKind]
+
+export const SpanStatusCode = {
+  UNSET: 0,
+  OK: 1,
+  ERROR: 2,
+} as const
+type SpanStatusCodeValue = (typeof SpanStatusCode)[keyof typeof SpanStatusCode]
+
+export interface SpanContext {
+  traceId: string
+  spanId: string
+  traceFlags: number
+}
+
+export interface Span {
+  setAttribute: (key: string, value: string | number | boolean) => Span
+  setAttributes: (attributes: Attributes) => Span
+  addEvent: (name: string, attributes?: Attributes) => Span
+  setStatus: (status: { code: SpanStatusCodeValue; message?: string }) => Span
+  recordException: (error: unknown) => void
+  end: () => void
+  spanContext: () => SpanContext
+}
+
+export interface Tracer {
+  startActiveSpan: <T>(name: string, optionsOrFn: unknown, ctxOrFn?: unknown, fn?: (span: Span) => T) => T
+}
+
 export interface SpanOptions {
-  kind?: SpanKind
+  kind?: SpanKindValue
   attributes?: TracingAttributes
   links?: {
-    context: { traceId: string; spanId: string; traceFlags: number }
+    context: SpanContext
   }[]
   parentContext?: Context
 }
 
-export type TracerName =
-  | '@liteuni/litekeep-core'
-  | '@liteuni/litekeep-server'
-  | '@liteuni/litekeep-workers'
-  | (string & {})
+export type TracerName = '@liteuni/litekeep-core' | '@liteuni/litekeep-worker' | (string & {})

@@ -26,7 +26,6 @@
   packages = with pkgs; [
     oxfmt
     oxlint
-    poppler-utils
   ];
 
   dotenv.enable = true;
@@ -57,6 +56,5 @@
     tsc --version
     oxlint --version
     oxfmt --version
-    pdftoppm -v
   '';
 }

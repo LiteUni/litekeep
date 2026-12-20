@@ -1,14 +1,11 @@
+import type { AssetInfo, AssetMetadata, AssetMimeType } from '@liteuni/litekeep-shared/assetdb'
 import type {
-  AssetInfo,
-  AssetMetadata,
-  AssetMimeType,
-  AssetStore,
-  PresignedAssetRequest,
-} from '@liteuni/litekeep-shared/assetdb'
+  LitekeepEnv,
+  R2HttpMetadataBinding,
+  R2ObjectBodyBinding,
+  R2RangeBinding,
+} from '@liteuni/litekeep-shared/config'
 import type { QuotaApproved } from '@liteuni/litekeep-shared/storage-quota'
-import type { Buffer } from 'node:buffer'
-import crypto from 'node:crypto'
-import fs from 'node:fs'
 import {
   ASSET_TYPES,
   IMAGE_ASSET_TYPES,
@@ -19,9 +16,8 @@ import {
   zAssetMetadataSchema,
 } from '@liteuni/litekeep-shared/assetdb'
 import logger from '@liteuni/litekeep-shared/logger'
-import { PluginManager, PluginType } from '@liteuni/litekeep-shared/plugins'
 import invariant from 'tiny-invariant'
-import { loadAllPlugins } from './plugins'
+import { notFound } from '../errors/app-error'
 
 export {
   ASSET_TYPES,
@@ -32,131 +28,220 @@ export {
   VIDEO_ASSET_TYPES,
   zAssetMetadataSchema,
 }
-export type { AssetInfo, AssetMetadata, AssetMimeType, AssetStore, PresignedAssetRequest }
+export type { AssetInfo, AssetMetadata, AssetMimeType }
 
-async function getAssetStore(): Promise<AssetStore> {
-  await loadAllPlugins()
-  const store = await PluginManager.getClient(PluginType.AssetStore)
-  invariant(store, 'No AssetStore plugin is registered')
-  return store
+const maxR2DeleteBatchSize = 1000
+
+function assetKey(userId: string, assetId: string): string {
+  return `${userId}/${assetId}`
+}
+
+function isObjectBody(obj: unknown): obj is R2ObjectBodyBinding {
+  return obj !== null && typeof obj === 'object' && 'body' in obj && 'arrayBuffer' in obj
+}
+
+function toAssetMetadata(httpMetadata?: R2HttpMetadataBinding, customMetadata?: Record<string, string>): AssetMetadata {
+  return {
+    contentType: httpMetadata?.contentType ?? 'application/octet-stream',
+    fileName: customMetadata?.fileName ?? null,
+  }
 }
 
 export function newAssetId(): string {
-  return crypto.randomUUID()
-}
-
-export async function getPresignedAssetUrl(params: PresignedAssetRequest) {
-  const store = await getAssetStore()
-  return store.getPresignedUrl?.(params)
+  return globalThis.crypto.randomUUID()
 }
 
 export async function saveAsset({
+  env,
   userId,
   assetId,
   asset,
   metadata,
   quotaApproved,
 }: {
+  env: LitekeepEnv
   userId: string
   assetId: string
-  asset: Buffer
+  asset: Uint8Array | ArrayBuffer | ReadableStream<Uint8Array>
   metadata: AssetMetadata
   quotaApproved: QuotaApproved
 }): Promise<void> {
   invariant(quotaApproved.userId === userId, 'QuotaApproved userId mismatch')
-  invariant(
-    asset.byteLength <= quotaApproved.approvedSize,
-    `Asset size (${asset.byteLength}) exceeds quota approved size (${quotaApproved.approvedSize})`,
-  )
+  if (!(asset instanceof ReadableStream)) {
+    invariant(
+      asset.byteLength <= quotaApproved.approvedSize,
+      `Asset size (${asset.byteLength}) exceeds quota approved size (${quotaApproved.approvedSize})`,
+    )
+  }
 
-  const store = await getAssetStore()
-  await store.saveAsset({ userId, assetId, asset, metadata })
-}
-
-export async function saveAssetFromFile({
-  userId,
-  assetId,
-  assetPath,
-  metadata,
-  quotaApproved,
-}: {
-  userId: string
-  assetId: string
-  assetPath: string
-  metadata: AssetMetadata
-  quotaApproved: QuotaApproved
-}): Promise<void> {
-  invariant(quotaApproved.userId === userId, 'QuotaApproved userId mismatch')
-  const stats = await fs.promises.stat(assetPath)
-  invariant(
-    stats.size <= quotaApproved.approvedSize,
-    `Asset size (${stats.size}) exceeds quota approved size (${quotaApproved.approvedSize})`,
-  )
-
-  const store = await getAssetStore()
-  await store.saveAssetFromFile({ userId, assetId, assetPath, metadata })
+  await env.ASSETS_BUCKET.put(assetKey(userId, assetId), asset, {
+    httpMetadata: { contentType: metadata.contentType },
+    customMetadata:
+      metadata.fileName !== undefined && metadata.fileName !== null ? { fileName: metadata.fileName } : undefined,
+  })
 }
 
 export async function readAsset({
+  env,
   userId,
   assetId,
-  start,
-  end,
+  range,
 }: {
+  env: LitekeepEnv
   userId: string
   assetId: string
-  start?: number
-  end?: number
-}) {
-  const store = await getAssetStore()
-  return store.readAsset({ userId, assetId, start, end })
+  range?: R2RangeBinding
+}): Promise<{
+  asset: Uint8Array
+  metadata: AssetMetadata
+  size: number
+  etag: string
+  httpMetadata?: R2HttpMetadataBinding
+}> {
+  const obj = await env.ASSETS_BUCKET.get(assetKey(userId, assetId), range ? { range } : undefined)
+  if (!isObjectBody(obj)) {
+    throw notFound('Asset not found')
+  }
+  const bytes = new Uint8Array(await obj.arrayBuffer())
+  return {
+    asset: bytes,
+    metadata: toAssetMetadata(obj.httpMetadata, obj.customMetadata),
+    size: obj.size,
+    etag: obj.etag,
+    httpMetadata: obj.httpMetadata,
+  }
 }
 
 export async function createAssetReadStream({
+  env,
   userId,
   assetId,
-  start,
-  end,
+  range,
 }: {
+  env: LitekeepEnv
   userId: string
   assetId: string
-  start?: number
-  end?: number
-}) {
-  const store = await getAssetStore()
-  return store.createAssetReadStream({ userId, assetId, start, end })
+  range?: R2RangeBinding
+}): Promise<{
+  body: ReadableStream<Uint8Array>
+  metadata: AssetMetadata
+  size: number
+  etag: string
+  httpMetadata?: R2HttpMetadataBinding
+}> {
+  const obj = await env.ASSETS_BUCKET.get(assetKey(userId, assetId), range ? { range } : undefined)
+  if (!isObjectBody(obj)) {
+    throw notFound('Asset not found')
+  }
+  return {
+    body: obj.body as ReadableStream<Uint8Array>,
+    metadata: toAssetMetadata(obj.httpMetadata, obj.customMetadata),
+    size: obj.size,
+    etag: obj.etag,
+    httpMetadata: obj.httpMetadata,
+  }
 }
 
-export async function readAssetMetadata({ userId, assetId }: { userId: string; assetId: string }) {
-  const store = await getAssetStore()
-  return store.readAssetMetadata({ userId, assetId })
+export async function readAssetMetadata({
+  env,
+  userId,
+  assetId,
+}: {
+  env: LitekeepEnv
+  userId: string
+  assetId: string
+}): Promise<AssetMetadata & { size: number; etag: string; uploaded: Date }> {
+  const obj = await env.ASSETS_BUCKET.head(assetKey(userId, assetId))
+  if (!obj) {
+    throw notFound('Asset not found')
+  }
+  return {
+    ...toAssetMetadata(obj.httpMetadata, obj.customMetadata),
+    size: obj.size,
+    etag: obj.etag,
+    uploaded: obj.uploaded,
+  }
 }
 
-export async function getAssetSize({ userId, assetId }: { userId: string; assetId: string }): Promise<number> {
-  const store = await getAssetStore()
-  return store.getAssetSize({ userId, assetId })
+export async function getAssetSize({
+  env,
+  userId,
+  assetId,
+}: {
+  env: LitekeepEnv
+  userId: string
+  assetId: string
+}): Promise<number> {
+  const obj = await env.ASSETS_BUCKET.head(assetKey(userId, assetId))
+  if (!obj) {
+    throw notFound('Asset not found')
+  }
+  return obj.size
 }
 
-export async function silentDeleteAsset(userId: string, assetId: string | undefined): Promise<void> {
+export async function deleteAsset({
+  env,
+  userId,
+  assetId,
+}: {
+  env: LitekeepEnv
+  userId: string
+  assetId: string
+}): Promise<void> {
+  await env.ASSETS_BUCKET.delete(assetKey(userId, assetId))
+}
+
+export async function silentDeleteAsset(env: LitekeepEnv, userId: string, assetId: string | undefined): Promise<void> {
   if (assetId === undefined || assetId.length === 0) {
     return
   }
-  await deleteAsset({ userId, assetId }).catch(err => {
+  await deleteAsset({ env, userId, assetId }).catch(err => {
     logger.error(`Failed to delete asset ${assetId} for user ${userId}: ${err}`)
   })
 }
 
-export async function deleteAsset({ userId, assetId }: { userId: string; assetId: string }): Promise<void> {
-  const store = await getAssetStore()
-  await store.deleteAsset({ userId, assetId })
+export async function deleteUserAssets({ env, userId }: { env: LitekeepEnv; userId: string }): Promise<void> {
+  const prefix = `${userId}/`
+  let cursor: string | undefined
+  for (;;) {
+    const listed = await env.ASSETS_BUCKET.list({ prefix, cursor, limit: maxR2DeleteBatchSize })
+    if (listed.objects.length > 0) {
+      await env.ASSETS_BUCKET.delete(listed.objects.map(o => o.key))
+    }
+    if (!listed.truncated || listed.cursor === undefined) {
+      break
+    }
+    cursor = listed.cursor
+  }
 }
 
-export async function deleteUserAssets({ userId }: { userId: string }): Promise<void> {
-  const store = await getAssetStore()
-  await store.deleteUserAssets({ userId })
-}
-
-export async function* getAllAssets(): AsyncGenerator<AssetInfo> {
-  const store = await getAssetStore()
-  yield* store.getAllAssets()
+export async function* listAllAssets(env: LitekeepEnv): AsyncGenerator<AssetInfo> {
+  let cursor: string | undefined
+  for (;;) {
+    const listed = await env.ASSETS_BUCKET.list({
+      cursor,
+      limit: maxR2DeleteBatchSize,
+      include: ['httpMetadata', 'customMetadata'],
+    } as Parameters<typeof env.ASSETS_BUCKET.list>[0])
+    for (const obj of listed.objects) {
+      const slashIndex = obj.key.indexOf('/')
+      if (slashIndex <= 0 || slashIndex >= obj.key.length - 1) {
+        continue
+      }
+      const userId = obj.key.slice(0, slashIndex)
+      const assetId = obj.key.slice(slashIndex + 1)
+      const meta = toAssetMetadata(obj.httpMetadata, obj.customMetadata)
+      yield {
+        userId,
+        assetId,
+        contentType: meta.contentType,
+        fileName: meta.fileName,
+        size: obj.size,
+      }
+    }
+    if (!listed.truncated || listed.cursor === undefined) {
+      break
+    }
+    cursor = listed.cursor
+  }
 }

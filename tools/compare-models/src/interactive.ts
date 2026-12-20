@@ -1,4 +1,4 @@
-import type { ComparisonResult } from './types'
+import type { ComparisonResult, TokenUsage } from './types'
 import process from 'node:process'
 import * as readline from 'node:readline'
 import chalk from 'chalk'
@@ -20,6 +20,14 @@ export async function askQuestion(question: string): Promise<string> {
   })
 }
 
+function formatTokenUsage(usage?: TokenUsage): string {
+  if (usage?.promptTokens === undefined) {
+    return ''
+  }
+  const cached = usage.cachedTokens ?? 0
+  return chalk.gray(` (${cached}/${usage.promptTokens} prompt tokens cached)`)
+}
+
 export function displayComparison(index: number, total: number, result: ComparisonResult, blind = true): void {
   const divider = chalk.gray('─'.repeat(80))
   const titleText = result.bookmark.title ?? ''
@@ -39,10 +47,10 @@ export function displayComparison(index: number, total: number, result: Comparis
   if (desc !== '') writeLine(chalk.gray(`${desc.substring(0, 200)}...`))
   writeLine(divider)
   writeLine()
-  writeLine(chalk.green(`${modelAName}:`))
+  writeLine(chalk.green(`${modelAName}:${formatTokenUsage(result.modelAUsage)}`))
   writeLine(modelATags !== '' ? modelATags : chalk.gray('  (no tags)'))
   writeLine()
-  writeLine(chalk.yellow(`${modelBName}:`))
+  writeLine(chalk.yellow(`${modelBName}:${formatTokenUsage(result.modelBUsage)}`))
   writeLine(modelBTags !== '' ? modelBTags : chalk.gray('  (no tags)'))
   writeLine()
 }

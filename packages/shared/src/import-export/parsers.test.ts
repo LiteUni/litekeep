@@ -1,6 +1,5 @@
-import fs from 'node:fs'
-import path from 'node:path'
 import { describe, expect, it } from 'vitest'
+import linkwardenFixture from './fixtures/linkwarden-export.json'
 import { parseImportFile } from './parsers'
 
 describe('parseNetscapeBookmarkFile', () => {
@@ -324,7 +323,7 @@ describe('parseNetscapeBookmarkFile', () => {
 })
 
 describe('parseLinkwardenBookmarkFile', () => {
-  const fixture = fs.readFileSync(path.join(__dirname, 'fixtures/linkwarden-export.json'), 'utf-8')
+  const fixture = JSON.stringify(linkwardenFixture)
 
   it('parses collections with nested hierarchy into paths', () => {
     const result = parseImportFile('linkwarden', fixture)

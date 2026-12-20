@@ -18,6 +18,8 @@ const connectionSpecs = [
   { key: 'browser', labelKey: 'admin.service_connections.browser' },
   { key: 'queue', labelKey: 'admin.service_connections.queue_system' },
   { key: 'vectorStore', labelKey: 'admin.service_connections.vector_store' },
+  { key: 'storage', labelKey: 'admin.service_connections.storage' },
+  { key: 'ai', labelKey: 'admin.service_connections.ai' },
 ] as const
 
 /**

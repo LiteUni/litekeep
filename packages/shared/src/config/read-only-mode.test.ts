@@ -3,16 +3,14 @@ import { getReadOnlyModeError } from './read-only-mode'
 
 describe('getReadOnlyModeError', () => {
   it('returns no error when writes are allowed', () => {
-    expect(getReadOnlyModeError({ demoMode: undefined, degradedMode: false })).toBeNull()
+    expect(getReadOnlyModeError({ demoMode: undefined, readOnlyMode: false })).toBeNull()
   })
 
   it('returns the demo mode error', () => {
-    expect(getReadOnlyModeError({ demoMode: {}, degradedMode: false })).toBe('Mutations are not allowed in demo mode')
+    expect(getReadOnlyModeError({ demoMode: {}, readOnlyMode: false })).toBe('Mutations are not allowed in demo mode')
   })
 
-  it('returns the degraded mode error', () => {
-    expect(getReadOnlyModeError({ demoMode: undefined, degradedMode: true })).toBe(
-      'LiteKeep is degraded and in read-only mode',
-    )
+  it('returns the read-only mode error', () => {
+    expect(getReadOnlyModeError({ demoMode: undefined, readOnlyMode: true })).toBe('LiteKeep is in read-only mode')
   })
 })

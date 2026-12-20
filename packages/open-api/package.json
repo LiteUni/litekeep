@@ -13,9 +13,10 @@
     "generate": "node --import tsx index.ts"
   },
   "dependencies": {
-    "@liteuni/litekeep-server": "workspace:*"
+    "@liteuni/litekeep-worker": "workspace:*"
   },
   "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261217.1",
     "@types/node": "^26.6.12",
     "tsx": "^4.23.16",
     "typescript": "^7.1.2"

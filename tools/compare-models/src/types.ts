@@ -12,11 +12,18 @@ export interface Bookmark {
   tags: Array<{ name: string; attachedBy?: 'ai' | 'human' }>
 }
 
+export interface TokenUsage {
+  promptTokens?: number
+  cachedTokens?: number
+}
+
 export interface ComparisonResult {
   bookmark: Bookmark
   modelA: string
   modelATags: string[]
+  modelAUsage?: TokenUsage
   modelB: string
   modelBTags: string[]
+  modelBUsage?: TokenUsage
   winner?: 'modelA' | 'modelB' | 'skip'
 }

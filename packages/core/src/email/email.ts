@@ -1,46 +1,151 @@
+import type { LitekeepEnv } from '@liteuni/litekeep-shared/config'
 import type {
   ZProblemReportCategory,
   ZProblemReportClientDiagnostics,
   ZProblemReportRecentError,
 } from '@liteuni/litekeep-shared/schemas/problem-reports'
-import type { Transporter } from 'nodemailer'
-import serverConfig from '@liteuni/litekeep-shared/config'
+import { getServerConfig } from '@liteuni/litekeep-shared/config'
 import { escapeHtml } from '@liteuni/litekeep-shared/utils/html-utils'
-import { createTransport } from 'nodemailer'
-import { withSpan } from '../tracing/tracing'
+import { bytesToBase64 } from '../auth/crypto'
 
-export function createEmailTransporter(): Transporter | null {
-  const smtp = serverConfig.email.smtp
-  if (!smtp) {
-    return null
+const textEncoder = new TextEncoder()
+const defaultResendApiUrl = 'https://api.resend.com/emails'
+
+export interface EmailMessageInput {
+  from: string
+  to: string
+  replyTo?: string
+  subject: string
+  html: string
+  text: string
+}
+
+function sanitizeHeaderValue(value: string): string {
+  return value.replace(/[\r\n]+/g, ' ').trim()
+}
+
+function encodeHeaderWord(value: string): string {
+  const sanitized = sanitizeHeaderValue(value)
+  if (/^[\x20-\x7E]*$/.test(sanitized)) {
+    return sanitized
+  }
+  return `=?UTF-8?B?${bytesToBase64(textEncoder.encode(sanitized))}?=`
+}
+
+function wrapBase64Lines(value: string): string {
+  const lines: string[] = []
+  for (let i = 0; i < value.length; i += 76) {
+    lines.push(value.slice(i, i + 76))
+  }
+  return lines.join('\r\n')
+}
+
+export function buildMimeMessage(message: EmailMessageInput): string {
+  const boundary = `litekeep-${globalThis.crypto.randomUUID().replaceAll('-', '')}`
+  const headers = [
+    `From: ${sanitizeHeaderValue(message.from)}`,
+    `To: ${sanitizeHeaderValue(message.to)}`,
+    ...(message.replyTo !== undefined && message.replyTo.length > 0
+      ? [`Reply-To: ${sanitizeHeaderValue(message.replyTo)}`]
+      : []),
+    `Subject: ${encodeHeaderWord(message.subject)}`,
+    `Date: ${new Date().toUTCString()}`,
+    `Message-ID: <${globalThis.crypto.randomUUID()}@litekeep>`,
+    'MIME-Version: 1.0',
+    `Content-Type: multipart/alternative; boundary="${boundary}"`,
+  ]
+
+  const textBody = wrapBase64Lines(bytesToBase64(textEncoder.encode(message.text)))
+  const htmlBody = wrapBase64Lines(bytesToBase64(textEncoder.encode(message.html)))
+
+  return [
+    ...headers,
+    '',
+    `--${boundary}`,
+    'Content-Type: text/plain; charset=UTF-8',
+    'Content-Transfer-Encoding: base64',
+    '',
+    textBody,
+    '',
+    `--${boundary}`,
+    'Content-Type: text/html; charset=UTF-8',
+    'Content-Transfer-Encoding: base64',
+    '',
+    htmlBody,
+    '',
+    `--${boundary}--`,
+    '',
+  ].join('\r\n')
+}
+
+export function isEmailConfigured(env: LitekeepEnv): boolean {
+  const config = getServerConfig(env)
+  return Boolean(
+    config.email.from !== undefined &&
+    config.email.from.length > 0 &&
+    (env.EMAIL !== undefined ||
+      (config.email.resendApiKey !== undefined && config.email.resendApiKey.length > 0) ||
+      (config.email.apiUrl !== undefined && config.email.apiUrl.length > 0)),
+  )
+}
+
+export async function sendEmail(env: LitekeepEnv, message: Omit<EmailMessageInput, 'from'>): Promise<boolean> {
+  const config = getServerConfig(env)
+  const from = config.email.from
+  if (from === undefined || from.length === 0) {
+    return false
   }
 
-  return createTransport({
-    host: smtp.host,
-    port: smtp.port,
-    secure: smtp.secure,
-    auth:
-      smtp.user !== undefined && smtp.user.length > 0 && smtp.password !== undefined && smtp.password.length > 0
-        ? {
-            user: smtp.user,
-            pass: smtp.password,
-          }
-        : undefined,
+  if (env.EMAIL !== undefined) {
+    const { EmailMessage } = await import('cloudflare:email')
+    const rawMime = buildMimeMessage({ ...message, from })
+    await env.EMAIL.send(new EmailMessage(from, sanitizeHeaderValue(message.to), rawMime))
+    return true
+  }
+
+  const hasApiUrl = config.email.apiUrl !== undefined && config.email.apiUrl.length > 0
+  const hasResendKey = config.email.resendApiKey !== undefined && config.email.resendApiKey.length > 0
+  if (!hasApiUrl && !hasResendKey) {
+    return false
+  }
+
+  const endpoint = config.email.apiUrl ?? defaultResendApiUrl
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+  }
+  if (hasResendKey) {
+    headers.Authorization = `Bearer ${config.email.resendApiKey}`
+  }
+
+  const response = await fetch(endpoint, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      from,
+      to: [message.to],
+      reply_to: message.replyTo,
+      subject: message.subject,
+      html: message.html,
+      text: message.text,
+    }),
   })
+  if (!response.ok) {
+    const body = await response.text().catch(() => '')
+    throw new Error(`Email API request failed (${response.status}): ${body}`)
+  }
+  return true
 }
 
 export async function sendVerificationEmail(
-  transporter: Transporter,
+  env: LitekeepEnv,
   email: string,
   name: string,
   verificationUrl: string,
-): Promise<void> {
-  await withSpan('@liteuni/litekeep-core', 'sendVerificationEmail', async () => {
-    await transporter.sendMail({
-      from: serverConfig.email.smtp!.from,
-      to: email,
-      subject: 'Verify your email address',
-      html: `
+): Promise<boolean> {
+  return sendEmail(env, {
+    to: email,
+    subject: 'Verify your email address',
+    html: `
       <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
         <h2>Welcome to LiteKeep, ${escapeHtml(name)}!</h2>
         <p>Please verify your email address by clicking the link below:</p>
@@ -54,7 +159,7 @@ export async function sendVerificationEmail(
         <p>If you didn't create an account, you can safely ignore this email.</p>
       </div>
     `,
-      text: `
+    text: `
 Welcome to LiteKeep, ${name}!
 
 Please verify your email address by visiting this link:
@@ -64,23 +169,20 @@ This link will expire in 24 hours.
 
 If you didn't create an account, you can safely ignore this email.
     `.trim(),
-    })
   })
 }
 
 export async function sendInviteEmail(
-  transporter: Transporter,
+  env: LitekeepEnv,
   email: string,
   token: string,
   inviterName: string,
-): Promise<void> {
-  await withSpan('@liteuni/litekeep-core', 'sendInviteEmail', async () => {
-    const inviteUrl = `${serverConfig.publicUrl}/invite/${encodeURIComponent(token)}`
-    await transporter.sendMail({
-      from: serverConfig.email.smtp!.from,
-      to: email,
-      subject: "You've been invited to join LiteKeep",
-      html: `
+): Promise<boolean> {
+  const inviteUrl = `${getServerConfig(env).publicUrl}/invite/${encodeURIComponent(token)}`
+  return sendEmail(env, {
+    to: email,
+    subject: "You've been invited to join LiteKeep",
+    html: `
       <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
         <h2>You've been invited to join LiteKeep!</h2>
         <p>${escapeHtml(inviterName)} has invited you to join LiteKeep, the bookmark everything app.</p>
@@ -95,7 +197,7 @@ export async function sendInviteEmail(
         <p>If you don't want to accept this invitation, you can safely ignore this email.</p>
       </div>
     `,
-      text: `
+    text: `
 You've been invited to join LiteKeep!
 
 ${inviterName} has invited you to join LiteKeep, a powerful bookmarking and content organization platform.
@@ -107,22 +209,19 @@ This invitation link will expire in 7 days.
 
 If you don't want to accept this invitation, you can safely ignore this email.
     `.trim(),
-    })
   })
 }
 
 export async function sendPasswordResetEmail(
-  transporter: Transporter,
+  env: LitekeepEnv,
   email: string,
   name: string,
   resetUrl: string,
-): Promise<void> {
-  await withSpan('@liteuni/litekeep-core', 'sendPasswordResetEmail', async () => {
-    await transporter.sendMail({
-      from: serverConfig.email.smtp!.from,
-      to: email,
-      subject: 'Reset your password',
-      html: `
+): Promise<boolean> {
+  return sendEmail(env, {
+    to: email,
+    subject: 'Reset your password',
+    html: `
       <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
         <h2>Password Reset Request</h2>
         <p>Hi ${escapeHtml(name)},</p>
@@ -137,7 +236,7 @@ export async function sendPasswordResetEmail(
         <p>If you didn't request a password reset, you can safely ignore this email.</p>
       </div>
     `,
-      text: `
+    text: `
 Password Reset Request
 
 Hi ${name},
@@ -149,24 +248,21 @@ This link will expire in 1 hour.
 
 If you didn't request a password reset, you can safely ignore this email.
     `.trim(),
-    })
   })
 }
 
 export async function sendListInvitationEmail(
-  transporter: Transporter,
+  env: LitekeepEnv,
   email: string,
   inviterName: string,
   listName: string,
   listId: string,
-): Promise<void> {
-  await withSpan('@liteuni/litekeep-core', 'sendListInvitationEmail', async () => {
-    const inviteUrl = `${serverConfig.publicUrl}/dashboard/lists?pendingInvitation=${encodeURIComponent(listId)}`
-    await transporter.sendMail({
-      from: serverConfig.email.smtp!.from,
-      to: email,
-      subject: `${inviterName} invited you to collaborate on "${listName}"`,
-      html: `
+): Promise<boolean> {
+  const inviteUrl = `${getServerConfig(env).publicUrl}/dashboard/lists?pendingInvitation=${encodeURIComponent(listId)}`
+  return sendEmail(env, {
+    to: email,
+    subject: `${inviterName} invited you to collaborate on "${listName}"`,
+    html: `
       <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
         <h2>List Collaboration Invitation</h2>
         <p>${escapeHtml(inviterName)} has invited you to collaborate on the list <strong>"${escapeHtml(listName)}"</strong> in LiteKeep.</p>
@@ -180,7 +276,7 @@ export async function sendListInvitationEmail(
         <p>You can accept or decline this invitation from your LiteKeep dashboard.</p>
       </div>
     `,
-      text: `
+    text: `
 List Collaboration Invitation
 
 ${inviterName} has invited you to collaborate on the list "${listName}" in LiteKeep.
@@ -190,7 +286,6 @@ ${inviteUrl}
 
 You can accept or decline this invitation from your LiteKeep dashboard.
     `.trim(),
-    })
   })
 }
 
@@ -322,20 +417,17 @@ export function buildProblemReportEmail(report: ProblemReportEmail) {
   }
 }
 
-export async function sendProblemReportEmail(transporter: Transporter, report: ProblemReportEmail): Promise<void> {
-  await withSpan('@liteuni/litekeep-core', 'sendProblemReportEmail', async () => {
-    const to = serverConfig.problemReports.email
-    if (to === undefined || to.length === 0) {
-      throw new Error('PROBLEM_REPORTS_EMAIL is not configured')
-    }
-    const { subject, html, text } = buildProblemReportEmail(report)
-    await transporter.sendMail({
-      from: serverConfig.email.smtp!.from,
-      to,
-      replyTo: report.user.email ?? undefined,
-      subject,
-      html,
-      text,
-    })
+export async function sendProblemReportEmail(env: LitekeepEnv, report: ProblemReportEmail): Promise<boolean> {
+  const to = getServerConfig(env).problemReports.email
+  if (to === undefined || to.length === 0) {
+    throw new Error('PROBLEM_REPORTS_EMAIL is not configured')
+  }
+  const { subject, html, text } = buildProblemReportEmail(report)
+  return sendEmail(env, {
+    to,
+    replyTo: report.user.email ?? undefined,
+    subject,
+    html,
+    text,
   })
 }

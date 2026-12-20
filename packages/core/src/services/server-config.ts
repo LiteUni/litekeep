@@ -1,8 +1,8 @@
-import type { ClientConfig } from '@liteuni/litekeep-shared/config'
-import { clientConfig } from '@liteuni/litekeep-shared/config'
+import type { ClientConfig, LitekeepEnv } from '@liteuni/litekeep-shared/config'
+import { buildClientConfig, getServerConfig } from '@liteuni/litekeep-shared/config'
 
 export const serverConfigService = {
-  getClientConfig(): ClientConfig {
-    return clientConfig
+  getClientConfig(env?: LitekeepEnv): ClientConfig {
+    return buildClientConfig(getServerConfig(env))
   },
 }

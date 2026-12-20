@@ -500,18 +500,25 @@ describe('aPI Keys Service', () => {
       ).rejects.toMatchObject({ code: 'UNAUTHORIZED' })
     })
 
-    it<CustomTestContext>('rejects unverified user when email verification is enabled', async ({ db, unauthedCtx }) => {
-      await createTestUser(db, {
-        name: 'Unverified User',
-        email: 'unverified@test.com',
-        password: 'password123',
-      })
-
-      const originalConfig = (await import('@liteuni/litekeep-shared/config')).default
-      vi.spyOn(originalConfig.auth, 'emailVerificationRequired', 'get').mockReturnValue(true)
+    it<CustomTestContext>('rejects unverified user when email verification is enabled', async ({ db, env }) => {
+      const verifyEnv = {
+        ...env,
+        EMAIL_VERIFICATION_REQUIRED: 'true',
+        EMAIL_FROM: 'test@example.com',
+        RESEND_API_KEY: 're_test_key',
+      }
+      await createTestUser(
+        db,
+        {
+          name: 'Unverified User',
+          email: 'unverified@test.com',
+          password: 'password123',
+        },
+        verifyEnv,
+      )
 
       await expect(async () =>
-        apiKeysService.exchange(unauthedCtx(), {
+        apiKeysService.exchange(buildTestContext(db, null, null, null, verifyEnv), {
           keyName: 'Extension Key',
           email: 'unverified@test.com',
           password: 'password123',
@@ -520,8 +527,6 @@ describe('aPI Keys Service', () => {
         code: 'FORBIDDEN',
         message: 'Email verification is required',
       })
-
-      vi.restoreAllMocks()
     })
   })
 

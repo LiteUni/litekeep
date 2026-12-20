@@ -5,25 +5,17 @@ import { eq } from 'drizzle-orm'
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from 'vitest'
 import { authenticateApiKey, credentialProviderId, hasPassword, verifyUserPassword } from '../../src/auth/index'
 import { queuePriority } from '../../src/queues/index'
+import { clearAllFts } from '../../src/search/fts'
 import { adminService, apiKeysService, bookmarksService, usersService } from '../../src/services/index'
 import { buildTestContext, createTestUser, defaultBeforeEach, getTestQueueMocks } from '../test-utils'
 
-const adminJobMocks = vi.hoisted(() => ({
-  searchClearIndex: vi.fn(async () => undefined),
-  vectorClearIndex: vi.fn(async () => undefined),
-  getSearchClient: vi.fn(),
-  getVectorStoreClient: vi.fn(),
-}))
-
-vi.mock('@liteuni/litekeep-shared/search', async original => ({
-  ...(await original<typeof import('@liteuni/litekeep-shared/search')>()),
-  getSearchClient: adminJobMocks.getSearchClient,
-}))
-
-vi.mock('@liteuni/litekeep-shared/vector-store', async original => ({
-  ...(await original<typeof import('@liteuni/litekeep-shared/vector-store')>()),
-  getVectorStoreClient: adminJobMocks.getVectorStoreClient,
-}))
+vi.mock('../../src/search/fts', async original => {
+  const actual = await original<typeof import('../../src/search/fts')>()
+  return {
+    ...actual,
+    clearAllFts: vi.fn(async () => undefined),
+  }
+})
 
 const testQueueMocks = getTestQueueMocks()
 
@@ -39,12 +31,6 @@ describe('admin Service', () => {
     beforeEach(() => {
       vi.useFakeTimers()
       vi.setSystemTime(now)
-      adminJobMocks.getSearchClient.mockResolvedValue({
-        clearIndex: adminJobMocks.searchClearIndex,
-      })
-      adminJobMocks.getVectorStoreClient.mockResolvedValue({
-        clearIndex: adminJobMocks.vectorClearIndex,
-      })
     })
 
     afterEach(() => {
@@ -105,6 +91,7 @@ describe('admin Service', () => {
 
       expect(testQueueMocks.OpenAIQueue.enqueue).toHaveBeenCalledTimes(1)
       expect(testQueueMocks.OpenAIQueue.enqueue).toHaveBeenCalledWith(
+        adminCtx.env,
         { bookmarkId: recentPending.id, type: 'tag' },
         { priority: queuePriority.low },
       )
@@ -137,6 +124,7 @@ describe('admin Service', () => {
 
       expect(testQueueMocks.LowPriorityCrawlerQueue.enqueue).toHaveBeenCalledTimes(1)
       expect(testQueueMocks.LowPriorityCrawlerQueue.enqueue).toHaveBeenCalledWith(
+        adminCtx.env,
         {
           bookmarkId: recentLink.id,
           runInference: false,
@@ -170,9 +158,9 @@ describe('admin Service', () => {
         modifiedWithinSeconds: 60 * 60,
       })
 
-      expect(adminJobMocks.getSearchClient).not.toHaveBeenCalled()
+      expect(clearAllFts).not.toHaveBeenCalled()
       expect(testQueueMocks.triggerSearchReindex).toHaveBeenCalledTimes(1)
-      expect(testQueueMocks.triggerSearchReindex).toHaveBeenCalledWith(recentBookmark.id, {
+      expect(testQueueMocks.triggerSearchReindex).toHaveBeenCalledWith(adminCtx.env, recentBookmark.id, {
         priority: queuePriority.low,
       })
     })
@@ -204,9 +192,9 @@ describe('admin Service', () => {
         modifiedWithinSeconds: 60 * 60,
       })
 
-      expect(adminJobMocks.getVectorStoreClient).not.toHaveBeenCalled()
       expect(testQueueMocks.EmbeddingsQueue.enqueue).toHaveBeenCalledTimes(1)
       expect(testQueueMocks.EmbeddingsQueue.enqueue).toHaveBeenCalledWith(
+        adminCtx.env,
         {
           bookmarkId: recentBookmark.id,
           type: 'embed',
@@ -257,6 +245,7 @@ describe('admin Service', () => {
 
       expect(testQueueMocks.AssetPreprocessingQueue.enqueue).toHaveBeenCalledTimes(1)
       expect(testQueueMocks.AssetPreprocessingQueue.enqueue).toHaveBeenCalledWith(
+        adminCtx.env,
         {
           bookmarkId: recentAsset.id,
           fixMode: true,
@@ -286,12 +275,11 @@ describe('admin Service', () => {
         status: 'all',
       })
 
-      expect(adminJobMocks.searchClearIndex).toHaveBeenCalledTimes(1)
-      expect(adminJobMocks.vectorClearIndex).toHaveBeenCalledTimes(1)
-      expect(testQueueMocks.triggerSearchReindex.mock.calls.map(([bookmarkId]) => bookmarkId).sort()).toEqual(
+      expect(clearAllFts).toHaveBeenCalledTimes(1)
+      expect(testQueueMocks.triggerSearchReindex.mock.calls.map(([, bookmarkId]) => bookmarkId).sort()).toEqual(
         [firstBookmark.id, secondBookmark.id].sort(),
       )
-      expect(testQueueMocks.EmbeddingsQueue.enqueue.mock.calls.map(([payload]) => payload.bookmarkId).sort()).toEqual(
+      expect(testQueueMocks.EmbeddingsQueue.enqueue.mock.calls.map(([, payload]) => payload.bookmarkId).sort()).toEqual(
         [firstBookmark.id, secondBookmark.id].sort(),
       )
     })
@@ -746,7 +734,7 @@ describe('admin Service', () => {
         enqueued: true,
       })
       expect(testQueueMocks.AdminMaintenanceQueue.enqueue).toHaveBeenCalledTimes(1)
-      expect(testQueueMocks.AdminMaintenanceQueue.enqueue).toHaveBeenCalledWith({
+      expect(testQueueMocks.AdminMaintenanceQueue.enqueue).toHaveBeenCalledWith(adminCtx.env, {
         type: 'purge_bookmarks_over_quota',
         args: { userId: user.id },
       })

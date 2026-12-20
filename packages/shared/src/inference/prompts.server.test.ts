@@ -1,138 +1,160 @@
-import { performance } from 'node:perf_hooks'
-import { setImmediate } from 'node:timers/promises'
-import o200k from 'tiktoken/encoders/o200k_base'
-import { Tiktoken } from 'tiktoken/lite'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { constructSummaryPrompt } from './prompts'
-import { buildSummaryPrompt, buildTextPrompt } from './prompts.server'
+import { describe, expect, it } from 'vitest'
+import { buildImageTaggingMessages, buildOCRMessages, constructSummaryPrompt } from './prompts'
+import { buildSummaryMessages, buildSummaryPrompt, buildTextPrompt, buildTextTaggingMessages } from './prompts.server'
 
-let enc: Tiktoken
+const emptyPrompt = constructSummaryPrompt('english', [], '')
 
-beforeAll(() => {
-  enc = new Tiktoken(o200k.bpe_ranks, o200k.special_tokens, o200k.pat_str)
-})
-
-afterAll(() => {
-  enc.free()
-})
-
-const count = (text: string) => enc.encode_ordinary(text).length
-
-const EMPTY_PROMPT = constructSummaryPrompt('english', [], '')
-
-/** Truncates the content to a budget of `tokens`, returns what was kept. */
-async function truncate(content: string, tokens: number): Promise<string> {
-  const prompt = await buildSummaryPrompt('english', [], content, count(EMPTY_PROMPT) + tokens)
-  expect(prompt.startsWith(EMPTY_PROMPT)).toBe(true)
-  return prompt.slice(EMPTY_PROMPT.length)
+function estimatePromptTokens(text: string): number {
+  let ascii = 0
+  let nonAscii = 0
+  for (const ch of text) {
+    const codePoint = ch.codePointAt(0)
+    if (codePoint !== undefined && codePoint <= 127) {
+      ascii += 1
+    } else {
+      nonAscii += 1
+    }
+  }
+  return Math.ceil(ascii / 3.5 + nonAscii * 1.5)
 }
 
-const ENGLISH = 'The quick brown fox jumps over the lazy dog, twice a day. '
-const CHINESE = '人工智能技术正在改变我们的生活方式和工作习惯'
-const THAI = 'การเรียนรู้ของเครื่องเป็นสาขาหนึ่งของปัญญาประดิษฐ์'
+async function truncate(content: string, budgetTokens: number): Promise<string> {
+  const prompt = await buildSummaryPrompt('english', [], content, estimatePromptTokens(emptyPrompt) + budgetTokens)
+  expect(prompt.startsWith(emptyPrompt)).toBe(true)
+  return prompt.slice(emptyPrompt.length)
+}
+
+const englishSample = 'The quick brown fox jumps over the lazy dog, twice a day. '
+const chineseSample = '人工智能技术正在改变我们的生活方式和工作习惯'
+const thaiSample = 'การเรียนรู้ของเครื่องเป็นสาขาหนึ่งของปัญญาประดิษฐ์'
 
 describe('prompts.server', () => {
-  it('keeps content that fits as is', async () => {
-    const content = ENGLISH.repeat(10)
-    expect(await truncate(content, count(content))).toBe(content)
+  it('returns template with empty content when context budget is exhausted', async () => {
+    expect(await buildSummaryPrompt('english', [], englishSample, 1)).toBe(emptyPrompt)
   })
 
-  it('truncates to exactly the token budget', async () => {
-    const content = ENGLISH.repeat(20)
-    const expected = new TextDecoder().decode(enc.decode(enc.encode_ordinary(content).slice(0, 50)))
-    expect(await truncate(content, 50)).toBe(expected)
+  it('keeps content that fits within the budget', async () => {
+    const content = englishSample.repeat(5)
+    expect(await truncate(content, 200)).toBe(content)
   })
 
-  it('fills the budget when the content spans multiple chunks', async () => {
-    const kept = await truncate(ENGLISH.repeat(1000), 2000)
-    expect(ENGLISH.repeat(1000).startsWith(kept)).toBe(true)
-    // Chunk boundaries may split a few tokens.
-    expect(count(kept)).toBeLessThanOrEqual(2000)
-    expect(count(kept)).toBeGreaterThan(1980)
+  it('truncates long English content conservatively to fit the budget', async () => {
+    const content = englishSample.repeat(50)
+    const kept = await truncate(content, 50)
+    expect(content.startsWith(kept)).toBe(true)
+    expect(kept.length).toBeGreaterThan(150)
+    expect(kept.length).toBeLessThanOrEqual(175)
   })
 
-  it('drops the content when the prompt uses the whole context', async () => {
-    expect(await buildSummaryPrompt('english', [], ENGLISH, 1)).toBe(EMPTY_PROMPT)
-  })
-
-  it('truncates the content of the tagging prompt', async () => {
-    const prompt = await buildTextPrompt('english', [], ENGLISH.repeat(1000), 2048, 'as-generated')
-    expect(prompt).toContain(ENGLISH)
+  it('truncates content of the tagging prompt without cutting the closing tag', async () => {
+    const prompt = await buildTextPrompt('english', [], englishSample.repeat(200), 1024, 'as-generated')
+    expect(prompt).toContain(englishSample)
     expect(prompt).toContain('</TEXT_CONTENT>')
-    expect(count(prompt)).toBeLessThanOrEqual(2048 + 5)
+    expect(estimatePromptTokens(prompt)).toBeLessThanOrEqual(1024 + 1)
   })
 
-  it("doesn't split characters that span multiple tokens", async () => {
-    // Each of these takes multiple tokens per character.
-    const content = '𓀀𓁐𓂀🧑🏽‍🚀鿿龘'.repeat(10)
-    for (let tokens = 1; tokens < 60; tokens++) {
-      const kept = await truncate(content, tokens)
-      expect(content.startsWith(kept)).toBe(true)
+  it('collapses runs of 10 or more identical whitespace characters', async () => {
+    const prompt = await buildSummaryPrompt('english', [], `hello${' '.repeat(15)}world`, 200)
+    expect(prompt.endsWith('hello world')).toBe(true)
+  })
+
+  it('never splits UTF-16 surrogate pairs across truncation boundaries', async () => {
+    const emojis = '😀𓀀𓁐𓂀'.repeat(40)
+    for (let budget = 1; budget <= 40; budget++) {
+      const kept = await truncate(emojis, budget)
+      expect(emojis.startsWith(kept)).toBe(true)
       expect(kept.isWellFormed()).toBe(true)
-      expect(count(kept)).toBeLessThanOrEqual(tokens)
+      expect(kept).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/)
+      expect(kept).not.toMatch(/(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/)
     }
   })
 
-  it("doesn't split surrogate pairs between chunks", async () => {
-    // The offset makes the pairs straddle the even chunk boundaries.
-    const content = `a${'😀'.repeat(3000)}`
-    expect(await truncate(content, 5000)).toBe(content)
-
-    // The cap on the content's chars falls inside a pair.
-    const cut = await truncate(`a${ENGLISH}${'😀'.repeat(100)}`, 8)
-    expect(cut.isWellFormed()).toBe(true)
-  })
-
-  it('keeps a byte order mark and replacement characters of the content', async () => {
-    const content = `﻿hello � ${ENGLISH.repeat(10)}`
+  it('preserves a leading byte order mark and replacement characters', async () => {
+    const content = `\uFEFFhello \uFFFD ${englishSample.repeat(10)}`
     const kept = await truncate(content, 20)
     expect(content.startsWith(kept)).toBe(true)
-    expect(kept.startsWith('﻿hello � ')).toBe(true)
+    expect(kept.startsWith('\uFEFFhello \uFFFD ')).toBe(true)
   })
 
-  it('treats special tokens in the content as plain text', async () => {
+  it('treats special token strings as literal plain text', async () => {
     const content = 'before <|endoftext|> middle <|endofprompt|> after'
     expect(await truncate(content, 100)).toBe(content)
-    expect(count('<|endoftext|>')).toBeGreaterThan(1)
-    // Truncating in the middle of a special token works too.
-    const kept = await truncate('<|endoftext|>'.repeat(100), 10)
-    expect('<|endoftext|>'.repeat(100).startsWith(kept)).toBe(true)
-    expect(count(kept)).toBeLessThanOrEqual(10)
-  })
 
-  it('handles special tokens in custom prompts', async () => {
-    const prompt = await buildSummaryPrompt('english', ['<|endoftext|>'], 'content', 2048)
+    const prompt = await buildSummaryPrompt('english', ['<|endoftext|>'], 'content', 512)
     expect(prompt).toContain('- <|endoftext|>')
     expect(prompt).toContain('content')
   })
 
   it.each([
-    ['unpunctuated Chinese', CHINESE.repeat(10_000)],
-    ['unspaced Thai', THAI.repeat(5_000)],
-    ['a single repeated character', 'a'.repeat(200_000)],
+    ['unpunctuated Chinese', chineseSample.repeat(10_000)],
+    ['unspaced Thai', thaiSample.repeat(5_000)],
+    ['repeated ASCII', 'a'.repeat(200_000)],
     ['emojis', '😀'.repeat(100_000)],
-  ])("doesn't block the event loop on %s", async (_name, content) => {
-    // Load the encoding beforehand, so that its load isn't measured.
-    await truncate('warm up', 10)
-
-    let maxBlockedMs = 0
-    const controller = new AbortController()
-    const monitor = (async () => {
-      let last = performance.now()
-      while (!controller.signal.aborted) {
-        await setImmediate()
-        const now = performance.now()
-        maxBlockedMs = Math.max(maxBlockedMs, now - last)
-        last = now
-      }
-    })()
-    const kept = await truncate(content, 16_384)
-    controller.abort()
-    await monitor
+  ])('truncates large %s input linearly', async (_name, content) => {
+    const startMs = globalThis.performance.now()
+    const kept = await truncate(content, 4_096)
+    const elapsedMs = globalThis.performance.now() - startMs
 
     expect(content.startsWith(kept)).toBe(true)
-    expect(kept.length).toBeGreaterThan(8_192)
-    // Takes ~10-20ms. Encoding it in one go takes multiple seconds.
-    expect(maxBlockedMs).toBeLessThan(1_000)
+    expect(kept.isWellFormed()).toBe(true)
+    expect(kept.length).toBeGreaterThan(2_000)
+    expect(elapsedMs).toBeLessThan(200)
+  })
+})
+
+describe('cache-ordered PromptMessages builders', () => {
+  it('keeps text tagging system prompt byte-identical across content and potentialRelevantTags', async () => {
+    const curated = ['zeta', 'alpha', 'middle']
+    const first = await buildTextTaggingMessages(
+      'english',
+      ['Keep tags concrete'],
+      'First article about Cloudflare Workers.',
+      1024,
+      'lowercase-hyphens',
+      curated,
+      ['z-hint', 'a-hint'],
+    )
+    const second = await buildTextTaggingMessages(
+      'english',
+      ['Keep tags concrete'],
+      'Completely different article about SQLite FTS5.',
+      1024,
+      'lowercase-hyphens',
+      ['middle', 'zeta', 'alpha'],
+      ['other-tag'],
+    )
+
+    expect(first.system).toBe(second.system)
+    expect(first.system).toContain('[alpha, middle, zeta]')
+    expect(curated).toEqual(['zeta', 'alpha', 'middle'])
+    expect(first.system.indexOf('Respond in valid JSON')).toBeLessThan(first.system.indexOf('Output language: english'))
+    expect(first.user).toContain('a-hint, z-hint')
+    expect(first.user).toContain('<TEXT_CONTENT>\nFirst article about Cloudflare Workers.\n</TEXT_CONTENT>')
+    expect(second.user).not.toContain('a-hint')
+  })
+
+  it('keeps image tagging system prompt byte-identical across potentialRelevantTags', () => {
+    const first = buildImageTaggingMessages('english', [], 'as-generated', ['b', 'a'], ['two', 'one'])
+    const second = buildImageTaggingMessages('english', [], 'as-generated', ['a', 'b'], ['three'])
+
+    expect(first.system).toBe(second.system)
+    expect(first.system).toContain('[a, b]')
+    expect(first.user).toContain('one, two')
+    expect(first.user).toContain('Analyze the attached image and return the JSON tags.')
+  })
+
+  it('builds cacheable summary and OCR system prompts exceeding 64 estimated tokens', async () => {
+    const first = await buildSummaryMessages('english', ['Focus on trade-offs'], 'Content A', 1024)
+    const second = await buildSummaryMessages('english', ['Focus on trade-offs'], 'Content B '.repeat(50), 1024)
+    const ocr = buildOCRMessages()
+
+    expect(first.system).toBe(second.system)
+    expect(first.system.indexOf('ONLY the summary itself')).toBeLessThan(
+      first.system.indexOf('Output language: english'),
+    )
+    expect(first.user).toBe('<CONTENT>\nContent A\n</CONTENT>')
+    expect(estimatePromptTokens(first.system)).toBeGreaterThan(64)
+    expect(estimatePromptTokens(ocr.system)).toBeGreaterThan(64)
+    expect(ocr.user).toBe('Transcribe all legible text from the attached image.')
   })
 })

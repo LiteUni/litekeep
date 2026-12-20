@@ -26,6 +26,8 @@ pnpm-debug.log*
 # sqlite database and local data
 **/*.db
 data/
+.wrangler/
+.dev.vars
 
 # devenv
 .devenv*

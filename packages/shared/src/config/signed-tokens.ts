@@ -1,5 +1,3 @@
-import { Buffer } from 'node:buffer'
-import crypto from 'node:crypto'
 import { z } from 'zod'
 
 const zTokenPayload = z.object({
@@ -12,80 +10,103 @@ const zSignedTokenPayload = z.object({
   signature: z.string(),
 })
 
-/**
- * Returns the expiry date aligned to the specified interval.
- * If the time left until the next interval is less than the grace period,
- * it skips to the following interval.
- *
- * @param intervalSeconds - The interval in seconds (e.g., 1800 for 30 mins).
- * @param gracePeriodSeconds - The grace period in seconds.
- * @param now - The current date and time (defaults to new Date()).
- * @returns The calculated expiry Date.
- */
+const textEncoder = new TextEncoder()
+const textDecoder = new TextDecoder()
+
+function bytesToHex(bytes: Uint8Array): string {
+  return Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('')
+}
+
+function hexToBytes(hex: string): Uint8Array<ArrayBuffer> | null {
+  if (hex.length === 0 || hex.length % 2 !== 0 || !/^[\da-f]+$/i.test(hex)) {
+    return null
+  }
+  const bytes = new Uint8Array(new ArrayBuffer(hex.length / 2))
+  for (let i = 0; i < bytes.length; i++) {
+    bytes[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16)
+  }
+  return bytes
+}
+
+function encodeBase64Utf8(value: string): string {
+  const bytes = textEncoder.encode(value)
+  let binary = ''
+  for (const byte of bytes) {
+    binary += String.fromCharCode(byte)
+  }
+  return btoa(binary)
+}
+
+function decodeBase64Utf8(value: string): string {
+  const binary = atob(value)
+  const bytes = new Uint8Array(binary.length)
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i)
+  }
+  return textDecoder.decode(bytes)
+}
+
+async function importHmacKey(secret: string): Promise<CryptoKey> {
+  return globalThis.crypto.subtle.importKey(
+    'raw',
+    textEncoder.encode(secret),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign', 'verify'],
+  )
+}
+
+/** Returns expiry epoch aligned to the interval, skipping ahead when inside the grace period */
 export function getAlignedExpiry(intervalSeconds: number, gracePeriodSeconds: number, now: Date = new Date()): number {
   const ms = now.getTime()
   const intervalMs = intervalSeconds * 1000
-
-  // Find the next interval
   const nextIntervalTime = Math.floor(ms / intervalMs) * intervalMs + intervalMs
-
-  // Time left until the next interval
   const timeLeft = nextIntervalTime - ms
-
-  // Decide which interval to use
-  const finalIntervalTime = timeLeft < gracePeriodSeconds * 1000 ? nextIntervalTime + intervalMs : nextIntervalTime
-
-  return finalIntervalTime
+  return timeLeft < gracePeriodSeconds * 1000 ? nextIntervalTime + intervalMs : nextIntervalTime
 }
 
 export type SignedTokenPayload = z.infer<typeof zSignedTokenPayload>
 
-export function createSignedToken(payload: unknown, secret: string, expiryEpoch?: number): string {
-  const expiresAt = expiryEpoch ?? Date.now() + 5 * 60 * 1000 // 5 minutes from now
-
-  const toBeSigned: z.infer<typeof zTokenPayload> = {
-    payload,
-    expiresAt,
-  }
-
-  const payloadString = JSON.stringify(toBeSigned)
-  const signature = crypto.createHmac('sha256', secret).update(payloadString).digest('hex')
-
-  const tokenData: z.infer<typeof zSignedTokenPayload> = {
+export async function createSignedToken(payload: unknown, secret: string, expiryEpoch?: number): Promise<string> {
+  const expiresAt = expiryEpoch ?? Date.now() + 5 * 60 * 1000
+  const toBeSigned: z.infer<typeof zTokenPayload> = { payload, expiresAt }
+  const key = await importHmacKey(secret)
+  const signatureBytes = await globalThis.crypto.subtle.sign(
+    'HMAC',
+    key,
+    textEncoder.encode(JSON.stringify(toBeSigned)),
+  )
+  const tokenData: SignedTokenPayload = {
     payload: toBeSigned,
-    signature,
+    signature: bytesToHex(new Uint8Array(signatureBytes)),
   }
-
-  return Buffer.from(JSON.stringify(tokenData)).toString('base64')
+  return encodeBase64Utf8(JSON.stringify(tokenData))
 }
 
-export function verifySignedToken<T>(
+export async function verifySignedToken<T>(
   token: string,
   secret: string,
   schema: z.ZodSchema<T>,
-): { payload: T; expiresAt: number } | null {
+): Promise<{ payload: T; expiresAt: number } | null> {
   try {
-    const tokenData = zSignedTokenPayload.parse(JSON.parse(Buffer.from(token, 'base64').toString()))
-    const { payload, signature } = tokenData
-
-    // Verify signature
-    const expectedSignature = crypto.createHmac('sha256', secret).update(JSON.stringify(payload)).digest()
-    const actualSignature = Buffer.from(signature, 'hex')
-
-    if (
-      actualSignature.length !== expectedSignature.length ||
-      !crypto.timingSafeEqual(actualSignature, expectedSignature)
-    ) {
+    const tokenData = zSignedTokenPayload.parse(JSON.parse(decodeBase64Utf8(token)))
+    const signatureBytes = hexToBytes(tokenData.signature)
+    if (signatureBytes === null) {
       return null
     }
-    // Check expiry
-    if (Date.now() > payload.expiresAt) {
+    const key = await importHmacKey(secret)
+    const isValid = await globalThis.crypto.subtle.verify(
+      'HMAC',
+      key,
+      signatureBytes,
+      textEncoder.encode(JSON.stringify(tokenData.payload)),
+    )
+    if (!isValid || Date.now() > tokenData.payload.expiresAt) {
       return null
     }
-
     return {
-      payload: schema.parse(payload.payload),
-      expiresAt: payload.expiresAt,
+      payload: schema.parse(tokenData.payload.payload),
+      expiresAt: tokenData.payload.expiresAt,
     }
   } catch {
     return null

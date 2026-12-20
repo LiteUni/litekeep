@@ -17,10 +17,8 @@ export default defineConfig({
   test: {
     projects: [
       'packages/shared',
-      'packages/plugins',
       'packages/core',
-      nodeProject('server', 'apps/server', ['src/**/*.test.ts', 'test/**/*.test.ts']),
-      nodeProject('workers', 'apps/workers', ['**/*.test.ts']),
+      'apps/worker',
       'apps/web',
       'apps/browser-extension',
       nodeProject('cli', 'apps/cli', ['src/**/*.test.ts', 'test/**/*.test.ts']),

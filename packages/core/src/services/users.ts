@@ -1,6 +1,7 @@
 import type { AuthedContext } from '../context/context'
 import type { ZUserBookmarkCounts, ZUserSettings, ZUserStats, ZWrappedStats } from './user-types'
 import type { DB } from '@liteuni/litekeep-db'
+import type { LitekeepEnv } from '@liteuni/litekeep-shared/config'
 import type { zAdminUserSchema } from '@liteuni/litekeep-shared/schemas/admin'
 import { isUniqueConstraintError, sqlInstr } from '@liteuni/litekeep-db'
 import {
@@ -14,7 +15,7 @@ import {
   tagsOnBookmarks,
   users,
 } from '@liteuni/litekeep-db/schema'
-import serverConfig from '@liteuni/litekeep-shared/config'
+import { getServerConfig } from '@liteuni/litekeep-shared/config'
 import { getAdminApiKeyScope, getApiKeyScope } from '@liteuni/litekeep-shared/schemas/api-keys'
 import { zUpdateUserProfileSchema, zUpdateUserSettingsSchema } from '@liteuni/litekeep-shared/schemas/users'
 import { WRAPPED_MIN_BOOKMARKS, WRAPPED_YEAR } from '@liteuni/litekeep-shared/wrapped'
@@ -88,55 +89,54 @@ export class User {
       role?: 'user' | 'admin'
       emailVerified?: boolean
     },
+    env?: LitekeepEnv,
   ) {
+    const config = getServerConfig(env)
     const passwordHash =
       input.password !== undefined && input.password.length > 0 ? await hashPassword(input.password) : undefined
 
-    return db.transaction(
-      trx => {
-        let userRole = input.role
-        if (!userRole) {
-          const [{ count: userCount }] = trx.select({ count: count() }).from(users).all()
-          userRole = userCount === 0 ? 'admin' : 'user'
-        }
+    let userRole = input.role
+    if (!userRole) {
+      const [{ count: userCount }] = await db.select({ count: count() }).from(users)
+      userRole = userCount === 0 ? 'admin' : 'user'
+    }
 
-        try {
-          const [result] = trx
-            .insert(users)
-            .values({
-              name: input.name,
-              email: input.email.toLowerCase(),
-              role: userRole,
-              emailVerified: input.emailVerified ?? false,
-              bookmarkQuota: serverConfig.quotas.default.bookmarkLimit,
-              storageQuota: serverConfig.quotas.default.assetSizeBytes,
-              bookmarkClickAction: 'expand_bookmark_preview',
-            })
-            .returning()
-            .all()
+    const userId = globalThis.crypto.randomUUID()
+    const insertUserStmt = db
+      .insert(users)
+      .values({
+        id: userId,
+        name: input.name,
+        email: input.email.toLowerCase(),
+        role: userRole,
+        emailVerified: input.emailVerified ?? false,
+        bookmarkQuota: config.quotas.default.bookmarkLimit,
+        storageQuota: config.quotas.default.assetSizeBytes,
+        bookmarkClickAction: 'expand_bookmark_preview',
+      })
+      .returning()
 
-          if (passwordHash !== undefined && passwordHash.length > 0) {
-            trx
-              .insert(accounts)
-              .values({
-                userId: result.id,
-                accountId: result.id,
-                providerId: credentialProviderId,
-                password: passwordHash,
-              })
-              .run()
-          }
-
-          return result
-        } catch (e) {
-          if (isUniqueConstraintError(e)) {
-            throw badRequest('Email is already taken')
-          }
-          throw internalError('Something went wrong', e)
-        }
-      },
-      { behavior: 'immediate' },
-    )
+    try {
+      if (passwordHash !== undefined && passwordHash.length > 0) {
+        const [insertedUsers] = await db.batch([
+          insertUserStmt,
+          db.insert(accounts).values({
+            userId,
+            accountId: userId,
+            providerId: credentialProviderId,
+            password: passwordHash,
+          }),
+        ])
+        return insertedUsers[0]
+      }
+      const [result] = await insertUserStmt
+      return result
+    } catch (e) {
+      if (isUniqueConstraintError(e)) {
+        throw badRequest('Email is already taken')
+      }
+      throw internalError('Something went wrong', e)
+    }
   }
 
   static async getAll(ctx: AuthedContext): Promise<User[]> {
@@ -144,7 +144,7 @@ export class User {
     return allUsers.map(u => new User(ctx, u))
   }
 
-  private static async deleteInternal(db: DB, userId: string): Promise<void> {
+  private static async deleteInternal(db: DB, env: LitekeepEnv, userId: string): Promise<void> {
     const res = await db.delete(users).where(eq(users.id, userId)).returning({ id: users.id })
 
     if (res.length === 0) {
@@ -153,9 +153,9 @@ export class User {
 
     // Bookmarks cascade-delete, so clean assets and search/vector indices explicitly
     const results = await Promise.allSettled([
-      deleteUserAssets({ userId }),
-      SearchIndexingQueue.enqueue({ userId, type: 'delete_user' }, { idempotencyKey: `delete_user:${userId}` }),
-      EmbeddingsQueue.enqueue({ userId, type: 'delete_user' }, { idempotencyKey: `delete_user:${userId}` }),
+      deleteUserAssets({ env, userId }),
+      SearchIndexingQueue.enqueue(env, { userId, type: 'delete_user' }, { idempotencyKey: `delete_user:${userId}` }),
+      EmbeddingsQueue.enqueue(env, { userId, type: 'delete_user' }, { idempotencyKey: `delete_user:${userId}` }),
     ])
     const failure = results.find((r): r is PromiseRejectedResult => r.status === 'rejected')
     if (failure) {
@@ -165,7 +165,7 @@ export class User {
 
   static async deleteAsAdmin(adminCtx: AuthedContext, userId: string): Promise<void> {
     invariant(adminCtx.user.role === 'admin', 'Only admins can delete users')
-    await User.deleteInternal(adminCtx.db, userId)
+    await User.deleteInternal(adminCtx.db, adminCtx.env, userId)
   }
 
   async deleteAccount(password?: string): Promise<void> {
@@ -184,7 +184,7 @@ export class User {
       }
     }
 
-    await User.deleteInternal(this.ctx.db, this.user.id)
+    await User.deleteInternal(this.ctx.db, this.ctx.env, this.user.id)
   }
 
   async getSettings(): Promise<ZUserSettings> {
@@ -320,17 +320,18 @@ export class User {
       return
     }
 
-    this.ctx.db.transaction(tx => {
-      tx.update(users).set({ image: assetId }).where(eq(users.id, this.user.id)).run()
-      if (previousAsset && previousAsset.bookmarkId === null) {
-        tx.delete(assets).where(eq(assets.id, previousAsset.id)).run()
-      }
-    })
+    const updateUserStmt = this.ctx.db.update(users).set({ image: assetId }).where(eq(users.id, this.user.id))
+    if (previousAsset && previousAsset.bookmarkId === null) {
+      await this.ctx.db.batch([updateUserStmt, this.ctx.db.delete(assets).where(eq(assets.id, previousAsset.id))])
+    } else {
+      await updateUserStmt
+    }
 
     this.user.image = assetId
 
     if (previousAsset && previousAsset.bookmarkId === null) {
       await deleteAsset({
+        env: this.ctx.env,
         userId: this.user.id,
         assetId: previousAsset.id,
       }).catch(() => ({}))
@@ -415,7 +416,7 @@ export class User {
         .groupBy(assets.assetType),
     ])
 
-    const storageQuota = this.user.storageQuota ?? serverConfig.quotas.default.assetSizeBytes
+    const storageQuota = this.user.storageQuota ?? getServerConfig(this.ctx.env).quotas.default.assetSizeBytes
 
     return {
       totalAssetSize: totalAssetSize ?? 0,

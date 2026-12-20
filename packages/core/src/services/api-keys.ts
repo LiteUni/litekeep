@@ -2,7 +2,7 @@ import type { AuthedContext, RequestContext } from '../context/context'
 import type { ZApiKeyScope } from '@liteuni/litekeep-shared/schemas/api-keys'
 import { isUniqueConstraintError } from '@liteuni/litekeep-db'
 import { apiKeys } from '@liteuni/litekeep-db/schema'
-import serverConfig from '@liteuni/litekeep-shared/config'
+import { getServerConfig } from '@liteuni/litekeep-shared/config'
 import { API_KEY_FULL_ACCESS_SCOPE, zApiKeyScopesSchema } from '@liteuni/litekeep-shared/schemas/api-keys'
 import { and, eq } from 'drizzle-orm'
 import { z } from 'zod'
@@ -120,14 +120,14 @@ export const apiKeysService = {
       maxRequests: 10,
     })
 
-    if (serverConfig.auth.disablePasswordAuth) {
+    if (getServerConfig(ctx.env).auth.disablePasswordAuth) {
       throw forbidden('Password authentication is currently disabled')
     }
 
     return runWithRequestEventLog('apiKey.create', ctx, async () => {
       let user
       try {
-        user = await validatePassword(input.email, input.password, ctx.db)
+        user = await validatePassword(input.email, input.password, ctx.db, ctx.env)
       } catch (e) {
         logEvent('user.login_failed', {
           'login.method': 'credentials',
@@ -136,7 +136,7 @@ export const apiKeysService = {
         throw unauthorized()
       }
 
-      if (serverConfig.auth.emailVerificationRequired && !user.emailVerified) {
+      if (getServerConfig(ctx.env).auth.emailVerificationRequired && !user.emailVerified) {
         throw forbidden('Email verification is required')
       }
 
@@ -164,7 +164,7 @@ export const apiKeysService = {
       maxRequests: 10,
     })
     try {
-      await authenticateApiKey(rawInput.apiKey, ctx.db)
+      await authenticateApiKey(rawInput.apiKey, ctx.db, ctx.env)
       return { success: true }
     } catch {
       throw unauthorized()

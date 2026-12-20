@@ -62,10 +62,12 @@ function createAdminFetchMock() {
     'GET /api/version': () => jsonRes({ version: '1.2.14' }),
     'GET /api/v1/admin/connections': () =>
       jsonRes({
-        searchEngine: { configured: true, connected: true, pluginName: 'Meilisearch' },
-        browser: { configured: false, connected: false },
-        queue: { configured: true, connected: true, pluginName: 'Liteque' },
-        vectorStore: { configured: false, connected: false },
+        searchEngine: { configured: true, connected: true, pluginName: 'Cloudflare D1 FTS5' },
+        browser: { configured: true, connected: true, pluginName: 'Cloudflare Browser Run' },
+        queue: { configured: true, connected: true, pluginName: 'Cloudflare Queues' },
+        vectorStore: { configured: false, connected: false, pluginName: 'Cloudflare Vectorize' },
+        storage: { configured: true, connected: true, pluginName: 'Cloudflare R2' },
+        ai: { configured: true, connected: true, pluginName: 'Workers AI' },
       }),
     'GET /api/v1/admin/users': () =>
       jsonRes({
@@ -206,8 +208,12 @@ describe('web admin workspace', () => {
 
     await screen.findByText('128')
     await screen.findByText('1.2.14')
-    await screen.findByText('Meilisearch')
-    await screen.findByText('Liteque')
+    await screen.findByText('Cloudflare D1 FTS5')
+    await screen.findByText('Cloudflare Browser Run')
+    await screen.findByText('Cloudflare Queues')
+    await screen.findByText('Cloudflare Vectorize')
+    await screen.findByText('Cloudflare R2')
+    await screen.findByText('Workers AI')
   })
 
   it('displays users and invites and dispatches new invitations', async () => {

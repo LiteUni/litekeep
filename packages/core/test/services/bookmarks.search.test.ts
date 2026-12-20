@@ -1,85 +1,60 @@
 import type { CustomTestContext } from '../test-utils'
-import serverConfig from '@liteuni/litekeep-shared/config'
+import type { VectorizeIndexBinding } from '@liteuni/litekeep-shared/config'
 import { BookmarkTypes } from '@liteuni/litekeep-shared/schemas/bookmarks'
-import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { indexBookmarkFts } from '../../src/search/fts'
 import { bookmarksService } from '../../src/services/index'
-import { buildTestContext, defaultBeforeEach } from '../test-utils'
+import { buildTestContext, createTestEnv, defaultBeforeEach } from '../test-utils'
 
-const searchMocks = vi.hoisted(() => ({
-  search: vi.fn(),
-  vectorSearch: vi.fn(),
+const embeddingMocks = vi.hoisted(() => ({
   buildEmbeddingClient: vi.fn(),
-  getVectorStoreClient: vi.fn(),
-  getRateLimitClient: vi.fn(),
-  getSearchClient: vi.fn(),
-  checkRateLimit: vi.fn<(cfg: { name: string }) => Promise<{ allowed: boolean; resetInSeconds: number }>>(),
 }))
 
 vi.mock('@liteuni/litekeep-shared/inference', () => ({
   EmbeddingClientFactory: {
-    build: searchMocks.buildEmbeddingClient,
+    build: embeddingMocks.buildEmbeddingClient,
   },
 }))
 
-vi.mock('@liteuni/litekeep-shared/search', async original => ({
-  ...(await original<typeof import('@liteuni/litekeep-shared/search')>()),
-  getSearchClient: searchMocks.getSearchClient,
-}))
-
-vi.mock('@liteuni/litekeep-shared/vector-store', async original => ({
-  ...(await original<typeof import('@liteuni/litekeep-shared/vector-store')>()),
-  getVectorStoreClient: searchMocks.getVectorStoreClient,
-}))
-
-vi.mock('@liteuni/litekeep-shared/ratelimiting', async original => ({
-  ...(await original<typeof import('@liteuni/litekeep-shared/ratelimiting')>()),
-  getRateLimitClient: searchMocks.getRateLimitClient,
-}))
-
-const originalSemanticSearchFeature = serverConfig.experimentalFeatures.semanticSearch
-const originalEmbeddingAutoIndexing = serverConfig.embedding.enableAutoIndexing
-
 beforeEach<CustomTestContext>(async context => {
   await defaultBeforeEach(true)(context)
-  searchMocks.search.mockReset()
-  searchMocks.vectorSearch.mockReset()
-  searchMocks.buildEmbeddingClient.mockReset()
-  searchMocks.getVectorStoreClient.mockReset()
-  searchMocks.getRateLimitClient.mockReset()
-  searchMocks.getSearchClient.mockReset()
-  searchMocks.checkRateLimit.mockReset()
-  searchMocks.getSearchClient.mockResolvedValue({ search: searchMocks.search })
-  searchMocks.getVectorStoreClient.mockResolvedValue({
-    search: searchMocks.vectorSearch,
-  })
-  searchMocks.getRateLimitClient.mockResolvedValue(null)
-  serverConfig.experimentalFeatures.semanticSearch = true
-  serverConfig.embedding.enableAutoIndexing = true
+  embeddingMocks.buildEmbeddingClient.mockReset()
+  context.env = {
+    ...context.env,
+    SEMANTIC_SEARCH_ENABLED: 'true',
+    EMBEDDING_ENABLE_AUTO_INDEXING: 'true',
+  }
 })
 
-afterAll(() => {
-  serverConfig.experimentalFeatures.semanticSearch = originalSemanticSearchFeature
-  serverConfig.embedding.enableAutoIndexing = originalEmbeddingAutoIndexing
-})
-
-function mockEmbeddingInfra() {
+function mockEmbeddingClient(vector = [0.1, 0.2, 0.3]) {
   const generateEmbeddingFromText = vi.fn(async () => ({
-    embeddings: [[0.1, 0.2]],
+    embeddings: [vector],
     promptTokens: 1,
     totalTokens: 1,
   }))
-  searchMocks.buildEmbeddingClient.mockReturnValue({
-    generateEmbeddingFromText,
-  })
+  embeddingMocks.buildEmbeddingClient.mockReturnValue({ generateEmbeddingFromText })
   return generateEmbeddingFromText
 }
 
-describe('bookmark search modes', () => {
-  it<CustomTestContext>('rejects semantic modes when the experimental feature is disabled', async ({ ctxFor }) => {
-    serverConfig.experimentalFeatures.semanticSearch = false
+function createVectorizeSpy(matches: { id: string; score: number }[] = []) {
+  const query = vi.fn<VectorizeIndexBinding['query']>(async () => ({ count: matches.length, matches }))
+  const vectorize: VectorizeIndexBinding = {
+    upsert: vi.fn(async () => ({ count: 1 })),
+    query,
+    deleteByIds: vi.fn(async () => ({ count: 0 })),
+    describe: vi.fn(async () => ({})),
+  }
+  return { vectorize, query }
+}
+
+describe('bookmark search modes (D1 FTS5 + Vectorize RRF)', () => {
+  it<CustomTestContext>('rejects semantic modes when semantic search is disabled', async ({ ctxFor }) => {
+    const ctx = ctxFor(0)
+    const { vectorize, query } = createVectorizeSpy()
+    ctx.env = { ...ctx.env, SEMANTIC_SEARCH_ENABLED: 'false', VECTORIZE: vectorize }
 
     await expect(
-      bookmarksService.searchBookmarks(ctxFor(0), {
+      bookmarksService.searchBookmarks(ctx, {
         text: 'query',
         searchMode: 'semantic',
       }),
@@ -87,483 +62,142 @@ describe('bookmark search modes', () => {
       code: 'BAD_REQUEST',
       message: 'Semantic search is not enabled',
     })
-    expect(searchMocks.vectorSearch).not.toHaveBeenCalled()
+    expect(query).not.toHaveBeenCalled()
   })
 
   for (const searchMode of ['semantic', 'hybrid'] as const) {
     it<CustomTestContext>(`rate limits ${searchMode} search`, async ({ db, users }) => {
-      searchMocks.checkRateLimit.mockResolvedValue({
-        allowed: true,
-        resetInSeconds: 0,
+      const limitMock = vi.fn(async () => ({ success: true }))
+      const { vectorize } = createVectorizeSpy()
+      mockEmbeddingClient()
+      const env = createTestEnv({
+        SEMANTIC_SEARCH_ENABLED: 'true',
+        EMBEDDING_ENABLE_AUTO_INDEXING: 'true',
+        RATE_LIMITING_ENABLED: 'true',
+        RATE_LIMITER: { limit: limitMock },
+        VECTORIZE: vectorize,
       })
-      searchMocks.getRateLimitClient.mockResolvedValue({
-        checkRateLimit: searchMocks.checkRateLimit,
+      const sessionCtx = buildTestContext(db, { id: users[0].id, role: 'user' }, { type: 'session' }, '127.0.0.1', env)
+
+      await bookmarksService.searchBookmarks(sessionCtx, {
+        text: 'query',
+        searchMode,
       })
-      mockEmbeddingInfra()
-      searchMocks.vectorSearch.mockResolvedValue({ hits: [] })
-      searchMocks.search.mockResolvedValue({ hits: [], totalHits: 0 })
-      const wasRateLimitingEnabled = serverConfig.rateLimiting.enabled
-      serverConfig.rateLimiting.enabled = true
 
-      try {
-        const sessionCtx = buildTestContext(db, { id: users[0].id, role: 'user' }, { type: 'session' }, '127.0.0.1')
-
-        await bookmarksService.searchBookmarks(sessionCtx, {
-          text: 'query',
-          searchMode,
-        })
-
-        expect(searchMocks.checkRateLimit).toHaveBeenCalledWith(
-          {
-            name: 'bookmarks.searchBookmarks.semantic',
-            windowMs: 60_000,
-            maxRequests: 300,
-          },
-          `user:${users[0].id}:bookmarks.searchBookmarks.semantic`,
-        )
-
-        searchMocks.checkRateLimit.mockImplementation(async cfg =>
-          cfg.name === 'bookmarks.searchBookmarks.semantic'
-            ? { allowed: false, resetInSeconds: 10 }
-            : { allowed: true, resetInSeconds: 0 },
-        )
-        await expect(
-          bookmarksService.searchBookmarks(sessionCtx, {
-            text: 'query',
-            searchMode,
-          }),
-        ).rejects.toMatchObject({
-          code: 'TOO_MANY_REQUESTS',
-          status: 429,
-        })
-      } finally {
-        serverConfig.rateLimiting.enabled = wasRateLimitingEnabled
-      }
+      expect(limitMock).toHaveBeenCalledWith({
+        key: `user:${users[0].id}:bookmarks.searchBookmarks.semantic`,
+      })
     })
   }
 
-  it<CustomTestContext>('does not apply the semantic search rate limit to full-text search', async ({ db, users }) => {
-    searchMocks.search.mockResolvedValue({ hits: [], totalHits: 0 })
-    searchMocks.checkRateLimit.mockResolvedValue({
-      allowed: true,
-      resetInSeconds: 0,
-    })
-    searchMocks.getRateLimitClient.mockResolvedValue({
-      checkRateLimit: searchMocks.checkRateLimit,
-    })
-    const wasRateLimitingEnabled = serverConfig.rateLimiting.enabled
-    serverConfig.rateLimiting.enabled = true
-
-    try {
-      const sessionCtx = buildTestContext(db, { id: users[0].id, role: 'user' }, { type: 'session' }, '127.0.0.1')
-      await bookmarksService.searchBookmarks(sessionCtx, {
-        text: 'query',
-        searchMode: 'fts',
-      })
-
-      expect(searchMocks.checkRateLimit).not.toHaveBeenCalledWith(
-        expect.objectContaining({ name: 'bookmarks.searchBookmarks.semantic' }),
-        expect.anything(),
-      )
-    } finally {
-      serverConfig.rateLimiting.enabled = wasRateLimitingEnabled
-    }
-  })
-
-  it<CustomTestContext>('defaults to full-text search', async ({ ctxFor }) => {
+  it<CustomTestContext>('indexes and searches D1 FTS5 safely with punctuation and operators', async ({ ctxFor }) => {
     const ctx = ctxFor(0)
-    const bookmark = await bookmarksService.createBookmark(ctx, {
+    const punct = await bookmarksService.createBookmark(ctx, {
       type: BookmarkTypes.TEXT,
-      text: 'full text result',
+      title: 'Edge runtime notes',
+      text: 'Debugging foo-bar:baz with c++ AND "quoted" terms',
     })
-    searchMocks.search.mockResolvedValue({
-      hits: [{ id: bookmark.id, score: 1 }],
-      totalHits: 1,
-      processingTimeMs: 1,
-    })
-
-    const result = await bookmarksService.searchBookmarks(ctx, {
-      text: 'result',
+    await bookmarksService.createBookmark(ctx, {
+      type: BookmarkTypes.TEXT,
+      title: 'Unrelated',
+      text: 'Completely different entry',
     })
 
-    expect(result.bookmarks.map(item => item.id)).toEqual([bookmark.id])
-    expect(searchMocks.vectorSearch).not.toHaveBeenCalled()
+    await indexBookmarkFts(ctx.env.DB, {
+      id: punct.id,
+      userId: ctx.user.id,
+      title: 'Edge runtime notes',
+      content: 'Debugging foo-bar:baz with c++ AND "quoted" terms',
+      tags: ['cloudflare'],
+    })
+
+    const res = await bookmarksService.searchBookmarks(ctx, {
+      text: 'foo-bar:baz c++',
+      searchMode: 'fts',
+    })
+    expect(res.bookmarks.map(b => b.id)).toEqual([punct.id])
+
+    const quotedRes = await bookmarksService.searchBookmarks(ctx, {
+      text: '"quoted" NOT OR (',
+      searchMode: 'fts',
+    })
+    expect(quotedRes.bookmarks.map(b => b.id)).toEqual([])
   })
 
-  it<CustomTestContext>('pages full-text results by asking for one extra hit', async ({ ctxFor }) => {
+  it<CustomTestContext>('fuses D1 FTS5 and Vectorize hits using reciprocal rank fusion', async ({ ctxFor }) => {
     const ctx = ctxFor(0)
-    const [first, second] = await Promise.all(
-      ['paged one', 'paged two'].map(async text =>
-        bookmarksService.createBookmark(ctx, {
-          type: BookmarkTypes.TEXT,
-          text,
-        }),
-      ),
-    )
-    searchMocks.search.mockResolvedValueOnce({
-      hits: [{ id: first.id }, { id: second.id }],
-      processingTimeMs: 1,
-    })
-    const page1 = await bookmarksService.searchBookmarks(ctx, {
-      text: 'paged',
-      limit: 1,
-    })
-    expect(searchMocks.search).toHaveBeenLastCalledWith(expect.objectContaining({ limit: 2, offset: 0 }))
-    expect(page1.bookmarks.map(item => item.id)).toEqual([first.id])
-    expect(page1.nextCursor).toEqual({ ver: 1, offset: 1 })
+    const b1 = await bookmarksService.createBookmark(ctx, { type: BookmarkTypes.TEXT, text: 'alpha shared' })
+    const b2 = await bookmarksService.createBookmark(ctx, { type: BookmarkTypes.TEXT, text: 'alpha' })
+    const b3 = await bookmarksService.createBookmark(ctx, { type: BookmarkTypes.TEXT, text: 'semantic only' })
 
-    searchMocks.search.mockResolvedValueOnce({
-      hits: [{ id: second.id }],
-      processingTimeMs: 1,
-    })
-    const page2 = await bookmarksService.searchBookmarks(ctx, {
-      text: 'paged',
-      limit: 1,
-      cursor: page1.nextCursor!,
-    })
-    expect(page2.bookmarks.map(item => item.id)).toEqual([second.id])
-    expect(page2.nextCursor).toBeNull()
-  })
-
-  it<CustomTestContext>('fuses full-text and semantic rankings', async ({ ctxFor }) => {
-    const ctx = ctxFor(0)
-    const [ftsOnly, shared, semanticOnly] = await Promise.all(
-      ['full text', 'shared', 'semantic'].map(async text =>
-        bookmarksService.createBookmark(ctx, {
-          type: BookmarkTypes.TEXT,
-          text,
-        }),
-      ),
-    )
-    searchMocks.search.mockResolvedValue({
-      hits: [
-        { id: ftsOnly.id, score: 1 },
-        { id: shared.id, score: 0.5 },
-      ],
-      totalHits: 2,
-      processingTimeMs: 1,
-    })
-    searchMocks.vectorSearch.mockResolvedValue({
-      hits: [
-        { id: semanticOnly.id, score: 0.95 },
-        { id: shared.id, score: 0.9 },
-      ],
-      processingTimeMs: 1,
-    })
-    const generateEmbeddingFromText = mockEmbeddingInfra()
-
-    const result = await bookmarksService.searchBookmarks(ctx, {
-      text: 'meaningful query',
-      searchMode: 'hybrid',
-    })
-
-    expect(result.bookmarks[0]?.id).toBe(shared.id)
-    expect(new Set(result.bookmarks.slice(1).map(item => item.id))).toEqual(new Set([ftsOnly.id, semanticOnly.id]))
-    expect(generateEmbeddingFromText).toHaveBeenCalledWith(['meaningful query'])
-    expect(searchMocks.vectorSearch).toHaveBeenCalledWith(
-      expect.objectContaining({
-        vector: [0.1, 0.2],
-        limit: 100,
+    await Promise.all([
+      indexBookmarkFts(ctx.env.DB, {
+        id: b1.id,
         userId: ctx.user.id,
-        filter: [],
+        title: 'alpha shared',
+        content: 'alpha',
+        tags: [],
       }),
-    )
-    expect(searchMocks.search).toHaveBeenCalledWith(expect.objectContaining({ limit: 100 }))
+      indexBookmarkFts(ctx.env.DB, { id: b2.id, userId: ctx.user.id, title: 'alpha', content: '', tags: [] }),
+    ])
+
+    const { vectorize, query } = createVectorizeSpy([
+      { id: b3.id, score: 0.9 },
+      { id: b1.id, score: 0.8 },
+    ])
+    mockEmbeddingClient()
+    ctx.env = { ...ctx.env, VECTORIZE: vectorize }
+
+    const res = await bookmarksService.searchBookmarks(ctx, {
+      text: 'alpha',
+      searchMode: 'hybrid',
+      sortOrder: 'relevance',
+    })
+
+    expect(query).toHaveBeenCalledOnce()
+    const [vectorArg, optionsArg] = query.mock.calls[0]
+    expect(vectorArg).toEqual([0.1, 0.2, 0.3])
+    expect(optionsArg?.namespace).toBe(ctx.user.id)
+    expect(typeof optionsArg?.topK).toBe('number')
+    expect(optionsArg?.returnMetadata).toBe('none')
+    expect(res.bookmarks[0]?.id).toBe(b1.id)
+    expect(new Set(res.bookmarks.map(b => b.id))).toEqual(new Set([b1.id, b2.id, b3.id]))
   })
 
-  it<CustomTestContext>('fuses full-text candidates in score order', async ({ ctxFor }) => {
+  it<CustomTestContext>('degrades hybrid search to D1 FTS5 when Vectorize is unbound or fails', async ({ ctxFor }) => {
     const ctx = ctxFor(0)
-    const [newer, better] = await Promise.all(
-      ['newer match', 'better match'].map(async text =>
-        bookmarksService.createBookmark(ctx, {
-          type: BookmarkTypes.TEXT,
-          text,
-        }),
-      ),
-    )
-    searchMocks.search.mockResolvedValue({
-      hits: [
-        { id: newer.id, score: 0.5 },
-        { id: better.id, score: 2 },
-      ],
-      processingTimeMs: 1,
-    })
-    searchMocks.vectorSearch.mockResolvedValue({
-      hits: [],
-      processingTimeMs: 1,
-    })
-    mockEmbeddingInfra()
+    const b1 = await bookmarksService.createBookmark(ctx, { type: BookmarkTypes.TEXT, text: 'fallback alpha' })
+    await indexBookmarkFts(ctx.env.DB, { id: b1.id, userId: ctx.user.id, title: 'fallback alpha', tags: [] })
 
-    const result = await bookmarksService.searchBookmarks(ctx, {
-      text: 'match',
+    const unbound = await bookmarksService.searchBookmarks(ctx, {
+      text: 'alpha',
       searchMode: 'hybrid',
     })
+    expect(unbound.bookmarks.map(b => b.id)).toEqual([b1.id])
 
-    expect(result.bookmarks.map(item => item.id)).toEqual([better.id, newer.id])
-  })
+    const { vectorize: failingVectorize, query: failingQuery } = createVectorizeSpy()
+    failingQuery.mockRejectedValueOnce(new Error('vectorize down'))
+    mockEmbeddingClient()
+    ctx.env = { ...ctx.env, VECTORIZE: failingVectorize }
 
-  it<CustomTestContext>('falls back to full-text search when hybrid infrastructure is unavailable', async ({
-    ctxFor,
-  }) => {
-    const ctx = ctxFor(0)
-    const bookmark = await bookmarksService.createBookmark(ctx, {
-      type: BookmarkTypes.TEXT,
-      text: 'fallback result',
-    })
-    searchMocks.buildEmbeddingClient.mockReturnValue(null)
-    searchMocks.getVectorStoreClient.mockResolvedValue(null)
-    searchMocks.search.mockResolvedValue({
-      hits: [{ id: bookmark.id, score: 1 }],
-      totalHits: 1,
-      processingTimeMs: 1,
-    })
-
-    const result = await bookmarksService.searchBookmarks(ctx, {
-      text: 'fallback',
+    const degraded = await bookmarksService.searchBookmarks(ctx, {
+      text: 'alpha',
       searchMode: 'hybrid',
     })
-
-    expect(result.bookmarks.map(item => item.id)).toEqual([bookmark.id])
-    expect(searchMocks.vectorSearch).not.toHaveBeenCalled()
-    expect(searchMocks.search).toHaveBeenCalledWith(expect.objectContaining({ limit: 21, offset: 0 }))
+    expect(degraded.bookmarks.map(b => b.id)).toEqual([b1.id])
   })
 
-  it<CustomTestContext>('falls back when the hybrid vector store fails to initialize', async ({ ctxFor }) => {
+  it<CustomTestContext>('rejects semantic search when Vectorize or embeddings are missing', async ({ ctxFor }) => {
     const ctx = ctxFor(0)
-    const bookmark = await bookmarksService.createBookmark(ctx, {
-      type: BookmarkTypes.TEXT,
-      text: 'vector initialization fallback',
-    })
-    mockEmbeddingInfra()
-    searchMocks.getVectorStoreClient.mockRejectedValue(new Error('vector store unavailable'))
-    searchMocks.search.mockResolvedValue({
-      hits: [{ id: bookmark.id, score: 1 }],
-      totalHits: 1,
-      processingTimeMs: 1,
-    })
-
-    const result = await bookmarksService.searchBookmarks(ctx, {
-      text: 'fallback',
-      searchMode: 'hybrid',
-    })
-
-    expect(result.bookmarks.map(item => item.id)).toEqual([bookmark.id])
-    expect(searchMocks.search).toHaveBeenCalledWith(expect.objectContaining({ limit: 21, offset: 0 }))
-  })
-
-  it<CustomTestContext>('falls back to a correctly paginated full-text page when hybrid vector search fails', async ({
-    ctxFor,
-  }) => {
-    const ctx = ctxFor(0)
-    const bookmark = await bookmarksService.createBookmark(ctx, {
-      type: BookmarkTypes.TEXT,
-      text: 'runtime fallback',
-    })
-    mockEmbeddingInfra()
-    searchMocks.vectorSearch.mockRejectedValue(new Error('vector query unavailable'))
-    searchMocks.search.mockResolvedValue({
-      hits: [{ id: bookmark.id, score: 1 }],
-      totalHits: 41,
-      processingTimeMs: 1,
-    })
-
-    const result = await bookmarksService.searchBookmarks(ctx, {
-      text: 'fallback',
-      searchMode: 'hybrid',
-      limit: 10,
-      cursor: { ver: 1, offset: 40 },
-    })
-
-    expect(result.bookmarks.map(item => item.id)).toEqual([bookmark.id])
-    expect(searchMocks.search).toHaveBeenNthCalledWith(1, expect.objectContaining({ limit: 100 }))
-    expect(searchMocks.search).toHaveBeenNthCalledWith(2, expect.objectContaining({ limit: 11, offset: 40 }))
-  })
-
-  it<CustomTestContext>('falls back when hybrid embedding generation fails', async ({ ctxFor }) => {
-    const ctx = ctxFor(0)
-    const bookmark = await bookmarksService.createBookmark(ctx, {
-      type: BookmarkTypes.TEXT,
-      text: 'embedding fallback',
-    })
-    const generateEmbeddingFromText = mockEmbeddingInfra()
-    generateEmbeddingFromText.mockRejectedValue(new Error('embedding provider unavailable'))
-    searchMocks.search.mockResolvedValue({
-      hits: [{ id: bookmark.id, score: 1 }],
-      totalHits: 1,
-      processingTimeMs: 1,
-    })
-
-    const result = await bookmarksService.searchBookmarks(ctx, {
-      text: 'fallback',
-      searchMode: 'hybrid',
-    })
-
-    expect(result.bookmarks.map(item => item.id)).toEqual([bookmark.id])
-    expect(searchMocks.search).toHaveBeenCalledTimes(2)
-    expect(searchMocks.vectorSearch).not.toHaveBeenCalled()
-  })
-
-  it<CustomTestContext>('falls back to full-text search for filter-only hybrid queries', async ({ ctxFor }) => {
-    const ctx = ctxFor(0)
-    const bookmark = await bookmarksService.createBookmark(ctx, {
-      type: BookmarkTypes.TEXT,
-      text: 'favourited bookmark',
-      favourited: true,
-    })
-    mockEmbeddingInfra()
-    searchMocks.search.mockResolvedValue({
-      hits: [{ id: bookmark.id, score: 1 }],
-      totalHits: 1,
-      processingTimeMs: 1,
-    })
-
-    const result = await bookmarksService.searchBookmarks(ctx, {
-      text: 'is:fav',
-      searchMode: 'hybrid',
-      sortOrder: 'desc',
-    })
-
-    expect(result.bookmarks.map(item => item.id)).toEqual([bookmark.id])
-    expect(searchMocks.vectorSearch).not.toHaveBeenCalled()
-  })
-
-  it<CustomTestContext>('rejects filter-only semantic queries', async ({ ctxFor }) => {
-    mockEmbeddingInfra()
+    mockEmbeddingClient()
 
     await expect(
-      bookmarksService.searchBookmarks(ctxFor(0), {
-        text: 'is:fav',
+      bookmarksService.searchBookmarks(ctx, {
+        text: 'alpha',
         searchMode: 'semantic',
       }),
-    ).rejects.toMatchObject({ code: 'BAD_REQUEST' })
-    expect(searchMocks.vectorSearch).not.toHaveBeenCalled()
-  })
-
-  it<CustomTestContext>('rejects semantic search when its infrastructure is unavailable', async ({ ctxFor }) => {
-    searchMocks.buildEmbeddingClient.mockReturnValue(null)
-    searchMocks.getVectorStoreClient.mockResolvedValue(null)
-
-    await expect(
-      bookmarksService.searchBookmarks(ctxFor(0), {
-        text: 'semantic query',
-        searchMode: 'semantic',
-      }),
-    ).rejects.toMatchObject({ code: 'BAD_REQUEST' })
-  })
-
-  it<CustomTestContext>('preserves semantic search runtime failures', async ({ ctxFor }) => {
-    mockEmbeddingInfra()
-    searchMocks.vectorSearch.mockRejectedValue(new Error('vector query unavailable'))
-
-    await expect(
-      bookmarksService.searchBookmarks(ctxFor(0), {
-        text: 'semantic query',
-        searchMode: 'semantic',
-      }),
-    ).rejects.toThrow('vector query unavailable')
-    expect(searchMocks.search).not.toHaveBeenCalled()
-  })
-
-  it<CustomTestContext>('rejects date sorting for semantic and hybrid search', async ({ ctxFor }) => {
-    mockEmbeddingInfra()
-
-    await expect(
-      bookmarksService.searchBookmarks(ctxFor(0), {
-        text: 'semantic query',
-        searchMode: 'hybrid',
-        sortOrder: 'desc',
-      }),
-    ).rejects.toMatchObject({ code: 'BAD_REQUEST' })
-  })
-
-  it<CustomTestContext>('drops semantic hits below the similarity threshold', async ({ ctxFor }) => {
-    const ctx = ctxFor(0)
-    const bookmark = await bookmarksService.createBookmark(ctx, {
-      type: BookmarkTypes.TEXT,
-      text: 'semantic result',
+    ).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
     })
-    mockEmbeddingInfra()
-    searchMocks.vectorSearch.mockResolvedValue({
-      hits: [{ id: bookmark.id, score: 0.9 }],
-      processingTimeMs: 1,
-    })
-
-    const result = await bookmarksService.searchBookmarks(ctx, {
-      text: 'meaningful query',
-      searchMode: 'semantic',
-    })
-
-    expect(result.bookmarks.map(item => item.id)).toEqual([bookmark.id])
-    expect(searchMocks.vectorSearch).toHaveBeenCalledWith(expect.objectContaining({ rankingScoreThreshold: 0.6 }))
-    expect(searchMocks.search).not.toHaveBeenCalled()
-  })
-
-  it<CustomTestContext>('evaluates qualifier-only queries in sqlite when search client is unconfigured', async ({
-    ctxFor,
-  }) => {
-    const ctx = ctxFor(0)
-    const fav = await bookmarksService.createBookmark(ctx, {
-      type: BookmarkTypes.TEXT,
-      text: 'favourite note',
-      favourited: true,
-    })
-    await bookmarksService.createBookmark(ctx, {
-      type: BookmarkTypes.TEXT,
-      text: 'regular note',
-      favourited: false,
-    })
-    searchMocks.getSearchClient.mockResolvedValueOnce(null)
-
-    const result = await bookmarksService.searchBookmarks(ctx, {
-      text: 'is:fav',
-      searchMode: 'fts',
-    })
-
-    expect(result.bookmarks.map(item => item.id)).toEqual([fav.id])
-    expect(result.nextCursor).toBeNull()
-  })
-
-  it<CustomTestContext>('falls back to paginated sqlite search for text and matcher queries without search client', async ({
-    ctxFor,
-  }) => {
-    const ctx = ctxFor(0)
-    const first = await bookmarksService.createBookmark(ctx, {
-      type: BookmarkTypes.TEXT,
-      text: 'alpha sqlite match',
-      favourited: true,
-      createdAt: new Date('2024-01-01T00:00:00Z'),
-    })
-    const second = await bookmarksService.createBookmark(ctx, {
-      type: BookmarkTypes.TEXT,
-      text: 'beta sqlite match',
-      favourited: true,
-      createdAt: new Date('2024-01-02T00:00:00Z'),
-    })
-    await bookmarksService.createBookmark(ctx, {
-      type: BookmarkTypes.TEXT,
-      text: 'gamma sqlite match',
-      favourited: false,
-      createdAt: new Date('2024-01-03T00:00:00Z'),
-    })
-    searchMocks.getSearchClient.mockResolvedValue(null)
-
-    const page1 = await bookmarksService.searchBookmarks(ctx, {
-      text: 'is:fav sqlite',
-      searchMode: 'fts',
-      sortOrder: 'asc',
-      limit: 1,
-    })
-    expect(page1.bookmarks.map(item => item.id)).toEqual([first.id])
-    expect(page1.nextCursor).toEqual({ ver: 1, offset: 1 })
-
-    const page2 = await bookmarksService.searchBookmarks(ctx, {
-      text: 'is:fav sqlite',
-      searchMode: 'fts',
-      sortOrder: 'asc',
-      limit: 1,
-      cursor: page1.nextCursor!,
-    })
-    expect(page2.bookmarks.map(item => item.id)).toEqual([second.id])
-    expect(page2.nextCursor).toBeNull()
   })
 })

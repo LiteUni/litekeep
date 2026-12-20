@@ -11,7 +11,6 @@
     "./langs": "./src/config/langs.ts",
     "./read-only-mode": "./src/config/read-only-mode.ts",
     "./wrapped": "./src/config/wrapped.ts",
-    "./plugins": "./src/config/plugins.ts",
     "./queueing": "./src/config/queueing.ts",
     "./ratelimiting": "./src/config/ratelimiting.ts",
     "./assetdb": "./src/config/assetdb.ts",
@@ -38,12 +37,7 @@
     "csv-parse": "^7.0.3",
     "domhandler": "^6.0.1",
     "html-to-text": "^10.0.1",
-    "ollama": "^0.6.4",
-    "openai": "^7.79.0",
-    "tiktoken": "^1.0.22",
     "typescript-parsec": "^0.3.4",
-    "undici": "^8.14.1",
-    "winston": "^3.19.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {

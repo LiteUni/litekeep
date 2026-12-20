@@ -1,6 +1,6 @@
-import type { Span } from '@opentelemetry/api'
-import { SpanStatusCode } from '@opentelemetry/api'
+import type { Span } from './types'
 import { getTracer, withSpan } from './tracing'
+import { SpanStatusCode } from './types'
 
 const coreTracer = getTracer('@liteuni/litekeep-core')
 

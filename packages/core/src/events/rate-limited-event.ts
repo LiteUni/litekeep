@@ -1,5 +1,4 @@
 import type { EventLogType } from './types'
-import { getRateLimitClient } from '@liteuni/litekeep-shared/ratelimiting'
 import { logEvent } from './logger'
 
 type EventFields<F extends EventLogType> = Parameters<typeof logEvent<F>>[1]
@@ -24,33 +23,14 @@ function allowInMemoryEvent(dedupKey: string, windowMs: number): boolean {
   return true
 }
 
-async function checkAndEmit<F extends EventLogType>(
-  eventName: F,
-  dedupKey: string,
-  windowMs: number,
-  fields: EventFields<F>,
-): Promise<void> {
-  const rateLimitClient = await getRateLimitClient()
-  if (rateLimitClient) {
-    const result = await rateLimitClient.checkRateLimit(
-      { name: `event_dedup_${eventName}`, windowMs, maxRequests: 1 },
-      dedupKey,
-    )
-    if (!result.allowed) {
-      return
-    }
-  } else if (!allowInMemoryEvent(dedupKey, windowMs)) {
-    return
-  }
-
-  logEvent(eventName, fields)
-}
-
 export function emitRateLimitedEvent<F extends EventLogType>(
   eventName: F,
   dedupKey: string,
   windowMs: number,
   fields: EventFields<F>,
 ): void {
-  void checkAndEmit(eventName, dedupKey, windowMs, fields).catch(() => {})
+  if (!allowInMemoryEvent(dedupKey, windowMs)) {
+    return
+  }
+  logEvent(eventName, fields)
 }

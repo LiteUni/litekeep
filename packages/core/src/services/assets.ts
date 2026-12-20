@@ -1,8 +1,9 @@
 import type { AuthedContext } from '../context/context'
+import type { LitekeepEnv } from '@liteuni/litekeep-shared/config'
 import type { zAssetSignedTokenSchema } from '@liteuni/litekeep-shared/schemas/assets'
 import type { ZAssetType } from '@liteuni/litekeep-shared/schemas/bookmarks'
 import { assets, bookmarkAssets, bookmarkLinks, bookmarks, bookmarkTexts } from '@liteuni/litekeep-db/schema'
-import serverConfig from '@liteuni/litekeep-shared/config'
+import { getServerConfig } from '@liteuni/litekeep-shared/config'
 import { getApiKeyScope } from '@liteuni/litekeep-shared/schemas/api-keys'
 import { zAssetTypesSchema } from '@liteuni/litekeep-shared/schemas/bookmarks'
 import { createSignedToken } from '@liteuni/litekeep-shared/signed-tokens'
@@ -244,18 +245,19 @@ export class Asset {
       throw badRequest("You can't attach this type of asset")
     }
 
-    ctx.db.transaction(tx => {
-      tx.delete(assets).where(eq(assets.id, input.oldAssetId)).run()
-      tx.update(assets)
+    await ctx.db.batch([
+      ctx.db.delete(assets).where(eq(assets.id, input.oldAssetId)),
+      ctx.db
+        .update(assets)
         .set({
           bookmarkId: input.bookmarkId,
           assetType: oldAsset.asset.assetType,
         })
-        .where(eq(assets.id, input.newAssetId))
-        .run()
-    })
+        .where(eq(assets.id, input.newAssetId)),
+    ])
 
     await deleteAsset({
+      env: ctx.env,
       userId: ctx.user.id,
       assetId: input.oldAssetId,
     }).catch(() => ({}))
@@ -284,7 +286,7 @@ export class Asset {
     if (result.length === 0) {
       throw notFound('Asset not found')
     }
-    await deleteAsset({ userId: ctx.user.id, assetId: input.assetId }).catch(() => ({}))
+    await deleteAsset({ env: ctx.env, userId: ctx.user.id, assetId: input.assetId }).catch(() => ({}))
   }
 
   private static async ensureBookmarkOwnership(ctx: AuthedContext, bookmarkId: string): Promise<void> {
@@ -336,13 +338,19 @@ export class Asset {
     return getAssetUrl(this.asset.id)
   }
 
-  static getPublicSignedAssetUrl(assetId: string, assetOwnerId: string, expireAt: number): string {
+  static async getPublicSignedAssetUrl(
+    assetId: string,
+    assetOwnerId: string,
+    expireAt: number,
+    env?: LitekeepEnv,
+  ): Promise<string> {
+    const config = getServerConfig(env)
     const payload: z.infer<typeof zAssetSignedTokenSchema> = {
       assetId,
       userId: assetOwnerId,
     }
-    const signedToken = createSignedToken(payload, serverConfig.signingSecret(), expireAt)
-    return `${serverConfig.publicApiUrl}/public/assets/${assetId}?token=${signedToken}`
+    const signedToken = await createSignedToken(payload, config.signingSecret(), expireAt)
+    return `${config.publicApiUrl}/public/assets/${assetId}?token=${signedToken}`
   }
 }
 
@@ -369,7 +377,7 @@ export const assetsService = {
     const expireAt = Date.now() + (rawInput.expiresInMs ?? 15 * 60 * 1000)
     return {
       assetId: asset.asset.id,
-      signedUrl: Asset.getPublicSignedAssetUrl(asset.asset.id, asset.asset.userId, expireAt),
+      signedUrl: await Asset.getPublicSignedAssetUrl(asset.asset.id, asset.asset.userId, expireAt, ctx.env),
       expiresAt: new Date(expireAt),
     }
   },
@@ -413,7 +421,7 @@ export const assetsService = {
       throw notFound('Asset not found')
     }
 
-    await silentDeleteAsset(ctx.user.id, rawInput.assetId)
+    await silentDeleteAsset(ctx.env, ctx.user.id, rawInput.assetId)
   },
 
   async deleteUnattachedAsset(ctx: AuthedContext, rawInput: { assetId: string }): Promise<void> {

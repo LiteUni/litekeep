@@ -1,11 +1,6 @@
 import type { ZodType } from 'zod'
-import { PluginManager, PluginType } from './plugins'
 
-/**
- * Special error that indicates a job should be retried after a delay
- * without counting against the retry attempts limit.
- * Useful for handling rate limiting scenarios.
- */
+/** Indicates a job should be retried after a delay without counting against retry attempts */
 export class QueueRetryAfterError extends Error {
   readonly delayMs: number
 
@@ -92,12 +87,4 @@ export interface QueueClient {
   createQueue: <T>(name: string, options: QueueOptions) => Queue<T>
   createRunner: <T, R = void>(queue: Queue<T>, funcs: RunnerFuncs<T, R>, opts: RunnerOptions<T>) => Runner<T>
   shutdown?: () => Promise<void>
-}
-
-export async function getQueueClient(): Promise<QueueClient> {
-  const client = await PluginManager.getClient(PluginType.Queue)
-  if (!client) {
-    throw new Error('Failed to get queue client')
-  }
-  return client
 }

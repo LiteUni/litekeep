@@ -1,4 +1,3 @@
-import type { Buffer } from 'node:buffer'
 import { z } from 'zod'
 
 export const ASSET_TYPES = {
@@ -29,7 +28,6 @@ export const IMAGE_ASSET_TYPES: Set<string> = new Set<string>([
   ASSET_TYPES.IMAGE_WEBP,
 ])
 
-/** The assets that we allow the users to upload */
 export const SUPPORTED_UPLOAD_ASSET_TYPES: Set<string> = new Set<string>([
   ...IMAGE_ASSET_TYPES,
   ...VIDEO_ASSET_TYPES,
@@ -37,13 +35,11 @@ export const SUPPORTED_UPLOAD_ASSET_TYPES: Set<string> = new Set<string>([
   ASSET_TYPES.APPLICATION_PDF,
 ])
 
-/** The assets that we allow as a bookmark of type asset */
 export const SUPPORTED_BOOKMARK_ASSET_TYPES: Set<string> = new Set<string>([
   ...IMAGE_ASSET_TYPES,
   ASSET_TYPES.APPLICATION_PDF,
 ])
 
-/** The assets that we support saving in the asset db */
 export const SUPPORTED_ASSET_TYPES: Set<string> = new Set<string>([
   ...SUPPORTED_UPLOAD_ASSET_TYPES,
   ASSET_TYPES.TEXT_HTML,
@@ -77,37 +73,27 @@ export interface PresignedAssetRequest {
 
 export interface AssetStore {
   getPresignedUrl?: (params: PresignedAssetRequest) => Promise<string>
-
-  saveAsset: (params: { userId: string; assetId: string; asset: Buffer; metadata: AssetMetadata }) => Promise<void>
-
-  saveAssetFromFile: (params: {
+  saveAsset: (params: {
     userId: string
     assetId: string
-    assetPath: string
+    asset: Uint8Array | ArrayBuffer | ReadableStream<Uint8Array>
     metadata: AssetMetadata
   }) => Promise<void>
-
   readAsset: (params: {
     userId: string
     assetId: string
     start?: number
     end?: number
-  }) => Promise<{ asset: Buffer; metadata: AssetMetadata }>
-
+  }) => Promise<{ asset: Uint8Array; metadata: AssetMetadata }>
   createAssetReadStream: (params: {
     userId: string
     assetId: string
     start?: number
     end?: number
-  }) => Promise<NodeJS.ReadableStream>
-
+  }) => Promise<ReadableStream<Uint8Array>>
   readAssetMetadata: (params: { userId: string; assetId: string }) => Promise<AssetMetadata>
-
   getAssetSize: (params: { userId: string; assetId: string }) => Promise<number>
-
   deleteAsset: (params: { userId: string; assetId: string }) => Promise<void>
-
   deleteUserAssets: (params: { userId: string }) => Promise<void>
-
   getAllAssets: () => AsyncGenerator<AssetInfo>
 }

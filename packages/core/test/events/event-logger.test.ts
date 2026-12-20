@@ -1,52 +1,31 @@
-import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { forbidden } from '../../src/errors/index'
 import { addLogFields, initEventLogger, logEvent, withEventLog } from '../../src/events/index'
+import { createTestEnv } from '../test-utils'
 
-const logCalls = vi.hoisted(() => [] as { level: string; record: Record<string, unknown> }[])
+interface LoggedCall {
+  level: 'info' | 'error'
+  record: Record<string, unknown>
+}
 
-vi.mock('@liteuni/litekeep-shared/config', () => ({
-  default: {
-    eventLogs: {
-      enabled: true,
-      otlpExport: { enabled: false, endpoint: undefined },
-    },
-    tracing: { serviceName: 'test-svc' },
-    serverVersion: 'test',
-  },
-}))
-
-vi.mock('@liteuni/litekeep-shared/logger', () => ({
-  default: {
-    info: vi.fn(),
-    debug: vi.fn(),
-    warn: vi.fn(),
-    error: vi.fn(),
-  },
-}))
-
-vi.mock('winston', () => ({
-  default: {
-    createLogger: () => ({
-      log: (level: string, record: Record<string, unknown>) => {
-        logCalls.push({ level, record })
-      },
-      close: vi.fn(),
-    }),
-    format: {
-      combine: () => undefined,
-      timestamp: () => undefined,
-      json: () => undefined,
-    },
-    transports: { Console: class {} },
-  },
-}))
+const logCalls: LoggedCall[] = []
 
 beforeAll(async () => {
-  await initEventLogger('test')
+  await initEventLogger('test', createTestEnv({ EVENT_LOGS_ENABLED: 'true' }))
 })
 
 beforeEach(() => {
   logCalls.length = 0
+  vi.spyOn(console, 'log').mockImplementation((line: unknown) => {
+    logCalls.push({ level: 'info', record: JSON.parse(String(line)) as Record<string, unknown> })
+  })
+  vi.spyOn(console, 'error').mockImplementation((line: unknown) => {
+    logCalls.push({ level: 'error', record: JSON.parse(String(line)) as Record<string, unknown> })
+  })
+})
+
+afterEach(() => {
+  vi.restoreAllMocks()
 })
 
 describe('withEventLog', () => {

@@ -65,6 +65,7 @@ export class Backup {
     idempotencyKey,
   }: { delayMs?: number; idempotencyKey?: string } = {}): Promise<void> {
     await BackupQueue.enqueue(
+      this.ctx.env,
       {
         userId: this.ctx.user.id,
         backupId: this.backup.id,
@@ -97,24 +98,24 @@ export class Backup {
     const assetId = this.backup.assetId
     if (assetId !== null && assetId.length > 0) {
       await deleteAsset({
+        env: this.ctx.env,
         userId: this.ctx.user.id,
         assetId,
       })
     }
 
-    this.ctx.db.transaction(trx => {
-      if (assetId !== null && assetId.length > 0) {
-        trx
-          .delete(assets)
-          .where(and(eq(assets.id, assetId), eq(assets.userId, this.ctx.user.id)))
-          .run()
-      }
+    const deleteBackupStmt = this.ctx.db
+      .delete(backupsTable)
+      .where(and(eq(backupsTable.id, this.backup.id), eq(backupsTable.userId, this.ctx.user.id)))
 
-      trx
-        .delete(backupsTable)
-        .where(and(eq(backupsTable.id, this.backup.id), eq(backupsTable.userId, this.ctx.user.id)))
-        .run()
-    })
+    if (assetId !== null && assetId.length > 0) {
+      await this.ctx.db.batch([
+        this.ctx.db.delete(assets).where(and(eq(assets.id, assetId), eq(assets.userId, this.ctx.user.id))),
+        deleteBackupStmt,
+      ])
+    } else {
+      await deleteBackupStmt
+    }
   }
 
   static async findOldBackups(ctx: AuthedContext, retentionDays: number): Promise<Backup[]> {

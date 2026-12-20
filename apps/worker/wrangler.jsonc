@@ -1,0 +1,80 @@
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "litekeep",
+  "main": "src/index.ts",
+  "minify": true,
+  "compatibility_date": "2026-04-01",
+  "compatibility_flags": ["nodejs_compat", "nodejs_compat_populate_process_env"],
+  "alias": {
+    "re2": "./src/shims/re2.ts",
+  },
+  // @metascraper/helpers/src/load-iframe evaluates path.resolve(__dirname, 'worker.js') at module load
+  "define": {
+    "__dirname": "\"/\"",
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "litekeep-db",
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "../../packages/db/drizzle",
+    },
+  ],
+  "r2_buckets": [
+    {
+      "binding": "ASSETS_BUCKET",
+      "bucket_name": "litekeep-assets",
+    },
+  ],
+  "queues": {
+    "producers": [
+      {
+        "binding": "QUEUE",
+        "queue": "litekeep-jobs",
+      },
+    ],
+    "consumers": [
+      {
+        "queue": "litekeep-jobs",
+        "max_batch_size": 1,
+        "max_retries": 5,
+      },
+    ],
+  },
+  "assets": {
+    "directory": "../web/dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*", "/.well-known/*"],
+  },
+  "browser": {
+    "binding": "BROWSER",
+  },
+  "ai": {
+    "binding": "AI",
+  },
+  "vectorize": [
+    {
+      "binding": "VECTORIZE",
+      "index_name": "litekeep-vectors",
+    },
+  ],
+  "images": {
+    "binding": "IMAGES",
+  },
+  "ratelimits": [
+    {
+      "name": "RATE_LIMITER",
+      "namespace_id": "1001",
+      "simple": {
+        "limit": 300,
+        "period": 60,
+      },
+    },
+  ],
+  "triggers": {
+    "crons": ["*/5 * * * *", "0 0 * * *"],
+  },
+  // Optional Cloudflare Email Routing binding (requires verified domain when deployed):
+  // "send_email": [{ "name": "EMAIL" }]
+}

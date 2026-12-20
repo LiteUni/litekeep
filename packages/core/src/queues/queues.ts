@@ -1,69 +1,16 @@
-import type { EnqueueOptions, Queue, QueueClient, QueueOptions } from '@liteuni/litekeep-shared/queueing'
-import { getQueueClient } from '@liteuni/litekeep-shared/queueing'
+import type { LitekeepEnv } from '@liteuni/litekeep-shared/config'
+import type { EnqueueOptions } from '@liteuni/litekeep-shared/queueing'
 import { zRuleEngineEventSchema } from '@liteuni/litekeep-shared/schemas/rules'
 import { zWebhookEventSchema } from '@liteuni/litekeep-shared/schemas/webhooks'
 import { z } from 'zod'
-import { loadAllPlugins } from '../storage/plugins'
+
+export const maxQueueDelaySeconds = 43_200
 
 export const queuePriority = {
   low: 50,
   default: 0,
 } as const
 export type QueuePriority = (typeof queuePriority)[keyof typeof queuePriority]
-
-let clientPromise: Promise<QueueClient> | null = null
-
-async function getClient(): Promise<QueueClient> {
-  if (!clientPromise) {
-    clientPromise = (async () => {
-      await loadAllPlugins()
-      return getQueueClient()
-    })()
-  }
-  return clientPromise
-}
-
-function createDeferredQueue<T>(name: string, options: QueueOptions): Queue<T> {
-  let queuePromise: Promise<Queue<T>> | null = null
-
-  const ensureQueue = async (): Promise<Queue<T>> => {
-    if (!queuePromise) {
-      queuePromise = (async () => {
-        const client = await getClient()
-        return client.createQueue<T>(name, options)
-      })()
-    }
-    return queuePromise
-  }
-
-  return {
-    opts: options,
-    name: () => name,
-    ensureInit: async () => {
-      await ensureQueue()
-    },
-    async enqueue(payload: T, opts?: EnqueueOptions) {
-      return (await ensureQueue()).enqueue(payload, opts)
-    },
-    async stats() {
-      return (await ensureQueue()).stats()
-    },
-    async cancelAllNonRunning() {
-      const q = await ensureQueue()
-      return q.cancelAllNonRunning?.() ?? 0
-    },
-  }
-}
-
-export async function prepareQueue(): Promise<void> {
-  const client = await getClient()
-  await client.prepare()
-}
-
-export async function startQueue(): Promise<void> {
-  const client = await getClient()
-  await client.start()
-}
 
 export const zCrawlLinkRequestSchema = z.object({
   bookmarkId: z.string(),
@@ -74,32 +21,12 @@ export const zCrawlLinkRequestSchema = z.object({
 })
 export type ZCrawlLinkRequest = z.input<typeof zCrawlLinkRequestSchema>
 
-export const LinkCrawlerQueue = createDeferredQueue<ZCrawlLinkRequest>('link_crawler_queue', {
-  defaultJobArgs: { numRetries: 5 },
-  keepFailedJobs: false,
-})
-
-export const LowPriorityCrawlerQueue = createDeferredQueue<ZCrawlLinkRequest>('low_priority_crawler_queue', {
-  defaultJobArgs: { numRetries: 5 },
-  keepFailedJobs: false,
-})
-
-export function buildCrawlIdempotencyKey(payload: ZCrawlLinkRequest): string {
-  const canonical = zCrawlLinkRequestSchema.parse(payload)
-  return `crawl:${JSON.stringify(canonical, Object.keys(canonical).sort())}`
-}
-
 export const zOpenAIRequestSchema = z.object({
   bookmarkId: z.string(),
   type: z.enum(['summarize', 'tag']).default('tag'),
   embedding: z.array(z.number()).optional(),
 })
 export type ZOpenAIRequest = z.infer<typeof zOpenAIRequestSchema>
-
-export const OpenAIQueue = createDeferredQueue<ZOpenAIRequest>('openai_queue', {
-  defaultJobArgs: { numRetries: 3 },
-  keepFailedJobs: false,
-})
 
 export const zEmbeddingsRequestSchema = z.discriminatedUnion('type', [
   z.object({
@@ -126,11 +53,6 @@ export const zEmbeddingsRequestSchema = z.discriminatedUnion('type', [
 ])
 export type ZEmbeddingsRequest = z.infer<typeof zEmbeddingsRequestSchema>
 
-export const EmbeddingsQueue = createDeferredQueue<ZEmbeddingsRequest>('embeddings_queue', {
-  defaultJobArgs: { numRetries: 3 },
-  keepFailedJobs: false,
-})
-
 export const zSearchIndexingRequestSchema = z.union([
   z.object({
     bookmarkId: z.string(),
@@ -143,11 +65,6 @@ export const zSearchIndexingRequestSchema = z.union([
   }),
 ])
 export type ZSearchIndexingRequest = z.infer<typeof zSearchIndexingRequestSchema>
-
-export const SearchIndexingQueue = createDeferredQueue<ZSearchIndexingRequest>('searching_indexing', {
-  defaultJobArgs: { numRetries: 5 },
-  keepFailedJobs: false,
-})
 
 export const zTidyAssetsRequestSchema = z.object({
   cleanDanglingAssets: z.boolean().optional().default(false),
@@ -194,18 +111,6 @@ export type ZAdminMaintenancePurgeBookmarksOverQuotaTask = Extract<
   { type: 'purge_bookmarks_over_quota' }
 >
 
-export const AdminMaintenanceQueue = createDeferredQueue<ZAdminMaintenanceTask>('admin_maintenance_queue', {
-  defaultJobArgs: { numRetries: 1 },
-  keepFailedJobs: false,
-})
-
-export async function triggerSearchReindex(
-  bookmarkId: string,
-  opts?: Omit<EnqueueOptions, 'idempotencyKey'>,
-): Promise<void> {
-  await SearchIndexingQueue.enqueue({ bookmarkId, type: 'index' }, { ...opts, idempotencyKey: `index:${bookmarkId}` })
-}
-
 export const zvideoRequestSchema = z.object({
   bookmarkId: z.string(),
   url: z.string(),
@@ -213,31 +118,16 @@ export const zvideoRequestSchema = z.object({
 })
 export type ZVideoRequest = z.infer<typeof zvideoRequestSchema>
 
-export const VideoWorkerQueue = createDeferredQueue<ZVideoRequest>('video_queue', {
-  defaultJobArgs: { numRetries: 5 },
-  keepFailedJobs: false,
-})
-
 export const zFeedRequestSchema = z.object({
   feedId: z.string(),
 })
 export type ZFeedRequestSchema = z.infer<typeof zFeedRequestSchema>
-
-export const FeedQueue = createDeferredQueue<ZFeedRequestSchema>('feed_queue', {
-  defaultJobArgs: { numRetries: 1 },
-  keepFailedJobs: false,
-})
 
 export const zAssetPreprocessingRequestSchema = z.object({
   bookmarkId: z.string(),
   fixMode: z.boolean().optional().default(false),
 })
 export type AssetPreprocessingRequest = z.infer<typeof zAssetPreprocessingRequestSchema>
-
-export const AssetPreprocessingQueue = createDeferredQueue<AssetPreprocessingRequest>('asset_preprocessing_queue', {
-  defaultJobArgs: { numRetries: 2 },
-  keepFailedJobs: false,
-})
 
 export const zWebhookRequestSchema = z.object({
   bookmarkId: z.string(),
@@ -246,21 +136,11 @@ export const zWebhookRequestSchema = z.object({
 })
 export type ZWebhookRequest = z.infer<typeof zWebhookRequestSchema>
 
-export const WebhookQueue = createDeferredQueue<ZWebhookRequest>('webhook_queue', {
-  defaultJobArgs: { numRetries: 3 },
-  keepFailedJobs: false,
-})
-
 export const zRuleEngineRequestSchema = z.object({
   bookmarkId: z.string(),
   events: z.array(zRuleEngineEventSchema),
 })
 export type ZRuleEngineRequest = z.infer<typeof zRuleEngineRequestSchema>
-
-export const RuleEngineQueue = createDeferredQueue<ZRuleEngineRequest>('rule_engine_queue', {
-  defaultJobArgs: { numRetries: 3 },
-  keepFailedJobs: false,
-})
 
 export const zBackupRequestSchema = z.object({
   userId: z.string(),
@@ -268,7 +148,110 @@ export const zBackupRequestSchema = z.object({
 })
 export type ZBackupRequest = z.infer<typeof zBackupRequestSchema>
 
-export const BackupQueue = createDeferredQueue<ZBackupRequest>('backup_queue', {
-  defaultJobArgs: { numRetries: 2 },
-  keepFailedJobs: false,
+export const zImportBatchRequestSchema = z.object({
+  importSessionId: z.string().optional(),
 })
+export type ZImportBatchRequest = z.infer<typeof zImportBatchRequestSchema>
+
+export const zQueueEnvelopeSchema = z.discriminatedUnion('queue', [
+  z.object({ queue: z.literal('link_crawler_queue'), payload: zCrawlLinkRequestSchema }),
+  z.object({ queue: z.literal('low_priority_crawler_queue'), payload: zCrawlLinkRequestSchema }),
+  z.object({ queue: z.literal('openai_queue'), payload: zOpenAIRequestSchema }),
+  z.object({ queue: z.literal('embeddings_queue'), payload: zEmbeddingsRequestSchema }),
+  z.object({ queue: z.literal('searching_indexing'), payload: zSearchIndexingRequestSchema }),
+  z.object({ queue: z.literal('admin_maintenance_queue'), payload: zAdminMaintenanceTaskSchema }),
+  z.object({ queue: z.literal('video_worker_queue'), payload: zvideoRequestSchema }),
+  z.object({ queue: z.literal('feed_queue'), payload: zFeedRequestSchema }),
+  z.object({ queue: z.literal('asset_preprocessing_queue'), payload: zAssetPreprocessingRequestSchema }),
+  z.object({ queue: z.literal('webhook_queue'), payload: zWebhookRequestSchema }),
+  z.object({ queue: z.literal('rule_engine_queue'), payload: zRuleEngineRequestSchema }),
+  z.object({ queue: z.literal('backup_queue'), payload: zBackupRequestSchema }),
+  z.object({ queue: z.literal('import_batch_queue'), payload: zImportBatchRequestSchema }),
+])
+
+export type QueueEnvelope = z.infer<typeof zQueueEnvelopeSchema>
+export type QueueName = QueueEnvelope['queue']
+
+export interface QueueStats {
+  pending: number
+  pending_retry: number
+  running: number
+  failed: number
+}
+
+export interface LogicalQueue<N extends QueueName, T> {
+  readonly name: () => N
+  enqueue: (env: LitekeepEnv, payload: T, opts?: EnqueueOptions) => Promise<void>
+  stats: () => Promise<QueueStats>
+}
+
+export function clampQueueDelaySeconds(delayMs?: number): number | undefined {
+  if (delayMs === undefined || delayMs <= 0) {
+    return undefined
+  }
+  return Math.min(Math.ceil(delayMs / 1000), maxQueueDelaySeconds)
+}
+
+export function parseQueueEnvelope(raw: unknown): QueueEnvelope {
+  return zQueueEnvelopeSchema.parse(raw)
+}
+
+export async function sendQueueEnvelope(
+  env: LitekeepEnv,
+  envelope: { queue: QueueName; payload: unknown },
+  opts?: EnqueueOptions,
+): Promise<void> {
+  const delaySeconds = clampQueueDelaySeconds(opts?.delayMs)
+  await env.QUEUE.send(envelope, delaySeconds !== undefined ? { delaySeconds } : undefined)
+}
+
+function createLogicalQueue<N extends QueueName, T>(name: N): LogicalQueue<N, T> {
+  return {
+    name: () => name,
+    async enqueue(env: LitekeepEnv, payload: T, opts?: EnqueueOptions): Promise<void> {
+      await sendQueueEnvelope(env, { queue: name, payload }, opts)
+    },
+    async stats(): Promise<QueueStats> {
+      return { pending: 0, pending_retry: 0, running: 0, failed: 0 }
+    },
+  }
+}
+
+export const LinkCrawlerQueue = createLogicalQueue<'link_crawler_queue', ZCrawlLinkRequest>('link_crawler_queue')
+export const LowPriorityCrawlerQueue = createLogicalQueue<'low_priority_crawler_queue', ZCrawlLinkRequest>(
+  'low_priority_crawler_queue',
+)
+export const OpenAIQueue = createLogicalQueue<'openai_queue', ZOpenAIRequest>('openai_queue')
+export const EmbeddingsQueue = createLogicalQueue<'embeddings_queue', ZEmbeddingsRequest>('embeddings_queue')
+export const SearchIndexingQueue = createLogicalQueue<'searching_indexing', ZSearchIndexingRequest>(
+  'searching_indexing',
+)
+export const AdminMaintenanceQueue = createLogicalQueue<'admin_maintenance_queue', ZAdminMaintenanceTask>(
+  'admin_maintenance_queue',
+)
+export const VideoWorkerQueue = createLogicalQueue<'video_worker_queue', ZVideoRequest>('video_worker_queue')
+export const FeedQueue = createLogicalQueue<'feed_queue', ZFeedRequestSchema>('feed_queue')
+export const AssetPreprocessingQueue = createLogicalQueue<'asset_preprocessing_queue', AssetPreprocessingRequest>(
+  'asset_preprocessing_queue',
+)
+export const WebhookQueue = createLogicalQueue<'webhook_queue', ZWebhookRequest>('webhook_queue')
+export const RuleEngineQueue = createLogicalQueue<'rule_engine_queue', ZRuleEngineRequest>('rule_engine_queue')
+export const BackupQueue = createLogicalQueue<'backup_queue', ZBackupRequest>('backup_queue')
+export const ImportBatchQueue = createLogicalQueue<'import_batch_queue', ZImportBatchRequest>('import_batch_queue')
+
+export function buildCrawlIdempotencyKey(payload: ZCrawlLinkRequest): string {
+  const canonical = zCrawlLinkRequestSchema.parse(payload)
+  return `crawl:${JSON.stringify(canonical, Object.keys(canonical).sort())}`
+}
+
+export async function triggerSearchReindex(
+  env: LitekeepEnv,
+  bookmarkId: string,
+  opts?: Omit<EnqueueOptions, 'idempotencyKey'>,
+): Promise<void> {
+  await SearchIndexingQueue.enqueue(
+    env,
+    { bookmarkId, type: 'index' },
+    { ...opts, idempotencyKey: `index:${bookmarkId}` },
+  )
+}

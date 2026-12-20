@@ -1,6 +1,7 @@
+import type { TagInferenceResult } from './inferenceClient'
 import type { Bookmark } from './types'
 import type { InferenceClient } from '@liteuni/litekeep-shared/inference'
-import { buildTextPrompt } from '@liteuni/litekeep-shared/inference/prompts.server'
+import { buildTextTaggingMessages } from '@liteuni/litekeep-shared/inference/prompts.server'
 import { inferTags } from './inferenceClient'
 
 function extractBookmarkContent(bookmark: Bookmark): string {
@@ -33,17 +34,19 @@ function extractBookmarkContent(bookmark: Bookmark): string {
 export async function runTaggingForModel(
   bookmark: Bookmark,
   inferenceClient: InferenceClient,
-  lang = 'english',
-  contextLength = 8000,
-): Promise<string[]> {
+  options: { modelName: string; lang?: string; contextLength?: number },
+): Promise<TagInferenceResult> {
   const content = extractBookmarkContent(bookmark)
   if (content === '') {
-    return []
+    return { tags: [] }
   }
 
+  const lang = options.lang ?? 'english'
+  const contextLength = options.contextLength ?? 8000
+
   try {
-    const prompt = await buildTextPrompt(lang, [], content, contextLength, 'as-generated')
-    return await inferTags(inferenceClient, prompt)
+    const messages = await buildTextTaggingMessages(lang, [], content, contextLength, 'as-generated')
+    return await inferTags(inferenceClient, messages, `litekeep:compare:${options.modelName}`)
   } catch (error) {
     throw new Error(`Failed to generate tags: ${error instanceof Error ? error.message : String(error)}`)
   }

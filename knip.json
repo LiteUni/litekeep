@@ -5,16 +5,8 @@
     "apps/browser-extension": {
       "entry": ["src/content-scripts/singlefile-content-script.ts"]
     },
-    "apps/server": {
-      "ignoreDependencies": ["tiktoken"]
-    },
-    "apps/workers": {
-      "entry": ["scripts/crawlAdhoc.ts"],
-      "ignoreDependencies": ["@liteuni/litekeep-plugins", "tiktoken"],
-      "ignoreBinaries": ["yt-dlp"]
-    },
-    "packages/plugins": {
-      "entry": ["**/tests/**/*.ts"]
+    "apps/worker": {
+      "ignore": ["src/shims/re2.ts"]
     },
     "packages/shared": {
       "entry": ["src/**/*.ts"]

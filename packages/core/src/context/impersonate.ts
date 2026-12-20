@@ -1,11 +1,12 @@
 import type { AuthedContext } from './context'
 import type { DB } from '@liteuni/litekeep-db'
-import { db as defaultDb } from '@liteuni/litekeep-db'
+import type { LitekeepEnv } from '@liteuni/litekeep-shared/config'
 import { notFound } from '../errors/app-error'
 
 export async function buildImpersonatingAuthedContext(
   userId: string,
-  database: DB = defaultDb,
+  database: DB,
+  env: LitekeepEnv,
 ): Promise<AuthedContext> {
   const user = await database.query.users.findFirst({
     where: (u, { eq }) => eq(u.id, userId),
@@ -22,6 +23,7 @@ export async function buildImpersonatingAuthedContext(
     },
     auth: { type: 'internal' },
     db: database,
+    env,
     req: {
       ip: null,
     },

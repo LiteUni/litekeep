@@ -1,4 +1,6 @@
 import type { AuthedContext } from '../context/context'
+import type { DB } from '@liteuni/litekeep-db'
+import type { LitekeepEnv } from '@liteuni/litekeep-shared/config'
 import type { EnqueueOptions } from '@liteuni/litekeep-shared/queueing'
 import type {
   ZBareBookmark,
@@ -10,11 +12,7 @@ import type {
   ZPublicBookmark,
 } from '@liteuni/litekeep-shared/schemas/bookmarks'
 import type { ZCursor } from '@liteuni/litekeep-shared/schemas/pagination'
-import type { FilterQuery } from '@liteuni/litekeep-shared/search'
 import type { AnyColumn, SQL } from 'drizzle-orm'
-import { Buffer } from 'node:buffer'
-import { createHash } from 'node:crypto'
-import { ciLike, db as dontUseDb } from '@liteuni/litekeep-db'
 import {
   assets,
   AssetTypes,
@@ -31,13 +29,12 @@ import {
   users,
 } from '@liteuni/litekeep-db/schema'
 import { SUPPORTED_BOOKMARK_ASSET_TYPES } from '@liteuni/litekeep-shared/assetdb'
-import serverConfig from '@liteuni/litekeep-shared/config'
+import { getServerConfig } from '@liteuni/litekeep-shared/config'
 import { toExportFormat, toExportListFormat, toNetscapeFormat } from '@liteuni/litekeep-shared/import-export'
 import { EmbeddingClientFactory, InferenceClientFactory } from '@liteuni/litekeep-shared/inference'
-import { buildSummaryPrompt } from '@liteuni/litekeep-shared/inference/prompts.server'
+import { buildSummaryMessages } from '@liteuni/litekeep-shared/inference/prompts.server'
 import { buildSummarizationInput } from '@liteuni/litekeep-shared/inference/summarization'
 import logger from '@liteuni/litekeep-shared/logger'
-import { getRateLimitClient } from '@liteuni/litekeep-shared/ratelimiting'
 import { getApiKeyScope } from '@liteuni/litekeep-shared/schemas/api-keys'
 import {
   BookmarkTypes,
@@ -50,21 +47,19 @@ import {
   zSearchBookmarksRequestSchema,
   zUpdateBookmarksRequestSchema,
 } from '@liteuni/litekeep-shared/schemas/bookmarks'
-import { getSearchClient, parseSearchQuery } from '@liteuni/litekeep-shared/search'
+import { parseSearchQuery } from '@liteuni/litekeep-shared/search'
 import { getAlignedExpiry } from '@liteuni/litekeep-shared/signed-tokens'
 import { getBookmarkLinkAssetIdOrUrl, getBookmarkTitle } from '@liteuni/litekeep-shared/utils/bookmark-utils'
 import { htmlToPlainText } from '@liteuni/litekeep-shared/utils/html-utils'
 import { ANCHOR_TEXT_MAX_LENGTH } from '@liteuni/litekeep-shared/utils/reading-progress-dom'
 import { normalizeTagName } from '@liteuni/litekeep-shared/utils/tag'
-import { getVectorStoreClient } from '@liteuni/litekeep-shared/vector-store'
-import { and, asc, desc, eq, exists, getTableColumns, gt, gte, inArray, lt, lte, ne, or, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, getTableColumns, gt, gte, inArray, lt, lte, ne, or, sql } from 'drizzle-orm'
 import invariant from 'tiny-invariant'
-import TurndownService from 'turndown'
 import { z } from 'zod'
+import { sha256Hex } from '../auth/crypto'
 import { assertAdmin, assertApiKeyScope } from '../auth/scopes'
 import { badRequest, forbidden, internalError, notFound } from '../errors/app-error'
 import { addLogFields, emitRateLimitedEvent, logEvent, runWithRequestEventLog } from '../events/index'
-import { bookmarkCreationCounter } from '../metrics/stats'
 import {
   AssetPreprocessingQueue,
   buildCrawlIdempotencyKey,
@@ -77,11 +72,13 @@ import {
   triggerSearchReindex,
   VideoWorkerQueue,
 } from '../queues/queues'
-import { enforceRateLimit } from '../rate-limit/rate-limit'
+import { checkRateLimit, enforceRateLimit } from '../rate-limit/rate-limit'
 import { RuleEngine } from '../rules/rule-engine'
+import { searchBookmarksFts } from '../search/fts'
 import { getPreferredLinkPreview } from '../search/link-preview'
 import { reciprocalRankFusion } from '../search/ranking'
-import { getBookmarkIdsFromMatcher, getBookmarksConditionFromMatcher } from '../search/search'
+import { getBookmarkIdsFromMatcher } from '../search/search'
+import { queryVectors } from '../search/vectorize'
 import { deleteAsset, readAsset } from '../storage/asset-db'
 import { mapDBAssetTypeToUserType } from '../storage/attachments'
 import { QuotaService } from '../storage/quota'
@@ -90,8 +87,11 @@ import { List } from './lists'
 import { parseInput } from './validation'
 import { WebhooksService } from './webhooks'
 
-async function dummyDrizzleReturnType() {
-  return dontUseDb.query.bookmarks.findFirst({
+const textEncoder = new TextEncoder()
+const textDecoder = new TextDecoder()
+
+function _inferBookmarkQuery(db: DB) {
+  return db.query.bookmarks.findFirst({
     with: {
       tagsOnBookmarks: {
         with: {
@@ -106,12 +106,65 @@ async function dummyDrizzleReturnType() {
   })
 }
 
-type BookmarkQueryReturnType = NonNullable<Awaited<ReturnType<typeof dummyDrizzleReturnType>>>
+type BookmarkQueryReturnType = NonNullable<Awaited<ReturnType<typeof _inferBookmarkQuery>>>
 
-const turndownService = new TurndownService({
-  bulletListMarker: '-',
-  headingStyle: 'atx',
-})
+function decodeBasicEntities(input: string): string {
+  return input
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&#(\d+);/g, (_m, code: string) => String.fromCodePoint(Number.parseInt(code, 10)))
+    .replace(/&#x([\da-f]+);/gi, (_m, code: string) => String.fromCodePoint(Number.parseInt(code, 16)))
+    .replace(/&amp;/gi, '&')
+}
+
+// Pure-JS HTML-to-Markdown converter because turndown requires a global DOM document
+function htmlToMarkdown(html: string): string {
+  let out = html
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/<(script|style|noscript)[^>]*>[\s\S]*?<\/\1>/gi, '')
+    .replace(
+      /<pre[^>]*>\s*<code[^>]*>([\s\S]*?)<\/code>\s*<\/pre>/gi,
+      (_m, code: string) => `\n\n\`\`\`\n${code}\n\`\`\`\n\n`,
+    )
+    .replace(
+      /<h([1-6])[^>]*>([\s\S]*?)<\/h\1>/gi,
+      (_m, level: string, inner: string) => `\n\n${'#'.repeat(Number(level))} ${inner.trim()}\n\n`,
+    )
+    .replace(
+      /<blockquote[^>]*>([\s\S]*?)<\/blockquote>/gi,
+      (_m, inner: string) => `\n\n> ${inner.trim().replace(/\n+/g, '\n> ')}\n\n`,
+    )
+    .replace(
+      /<a\s[^>]*href=(["'])([^"']*)\1[^>]*>([\s\S]*?)<\/a>/gi,
+      (_m, _q: string, href: string, text: string) => `[${text.trim()}](${href})`,
+    )
+    .replace(
+      /<img\s[^>]*alt=(["'])([^"']*)\1[^>]*src=(["'])([^"']*)\3[^>]*>/gi,
+      (_m, _q1: string, alt: string, _q2: string, src: string) => `![${alt}](${src})`,
+    )
+    .replace(
+      /<img\s[^>]*src=(["'])([^"']*)\1[^>]*alt=(["'])([^"']*)\3[^>]*>/gi,
+      (_m, _q1: string, src: string, _q2: string, alt: string) => `![${alt}](${src})`,
+    )
+    .replace(/<img\s[^>]*src=(["'])([^"']*)\1[^>]*>/gi, (_m, _q: string, src: string) => `![](${src})`)
+    .replace(/<(strong|b)[^>]*>([\s\S]*?)<\/\1>/gi, '**$2**')
+    .replace(/<(em|i)[^>]*>([\s\S]*?)<\/\1>/gi, '*$2*')
+    .replace(/<code[^>]*>([\s\S]*?)<\/code>/gi, '`$1`')
+    .replace(/<li[^>]*>([\s\S]*?)<\/li>/gi, (_m, inner: string) => `- ${inner.trim()}\n`)
+    .replace(/<hr\s*\/?>/gi, '\n\n---\n\n')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/?(p|div|section|article|header|footer|main|nav|ul|ol|tr|table|thead|tbody)[^>]*>/gi, '\n\n')
+    .replace(/<[^>]+>/g, '')
+
+  out = decodeBasicEntities(out)
+  return out
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+}
 const bookmarksQueriedWindowMs = 10 * 60 * 1000
 const semanticSearchRateLimitConfig = {
   name: 'bookmarks.searchBookmarks.semantic',
@@ -124,8 +177,8 @@ const highBookmarkCreationRateLimitConfig = {
   maxRequests: 30,
 } as const
 const hybridCandidatesPerSource = MAX_NUM_BOOKMARKS_PER_PAGE
-// Cosine similarity floor `(1 + cosine) / 2` drops hits below ~0.2 cosine similarity
-const semanticScoreThreshold = 0.6
+// Cosine similarity floor drops weakly related hits
+const semanticScoreThreshold = 0.2
 // Automated bulk flows rely on dedup for idempotency instead of unarchiving
 const resaveExemptSources: ReadonlySet<ZBookmarkSource> = new Set(['rss', 'import'])
 
@@ -147,17 +200,8 @@ function recordBookmarksQueried(ctx: AuthedContext): void {
 }
 
 async function shouldUseLowPriorityQueues(ctx: AuthedContext): Promise<boolean> {
-  if (!serverConfig.rateLimiting.enabled) {
-    return false
-  }
-
-  const rateLimitClient = await getRateLimitClient()
-  if (!rateLimitClient) {
-    return false
-  }
-
   try {
-    const result = await rateLimitClient.checkRateLimit(highBookmarkCreationRateLimitConfig, ctx.user.id)
+    const result = await checkRateLimit(ctx.env, highBookmarkCreationRateLimitConfig, ctx.user.id)
     return !result.allowed
   } catch {
     return false
@@ -465,7 +509,7 @@ function assembleBookmarksFromRows(
   return Array.from(bookmarksMap.values())
 }
 
-async function hydrateLinkHtmlAssets(bookmarksArr: ZBookmark[]): Promise<void> {
+async function hydrateLinkHtmlAssets(bookmarksArr: ZBookmark[], env: LitekeepEnv): Promise<void> {
   await Promise.all(
     bookmarksArr.map(async bookmark => {
       if (
@@ -479,10 +523,11 @@ async function hydrateLinkHtmlAssets(bookmarksArr: ZBookmark[]): Promise<void> {
       ) {
         try {
           const asset = await readAsset({
+            env,
             userId: bookmark.userId,
             assetId: bookmark.content.contentAssetId,
           })
-          bookmark.content.htmlContent = asset.asset.toString('utf8')
+          bookmark.content.htmlContent = textDecoder.decode(asset.asset)
         } catch (error) {
           console.warn(`Failed to read HTML content asset ${bookmark.content.contentAssetId}:`, error)
         }
@@ -535,8 +580,8 @@ async function handleExistingLinkBookmark(
     .set({ ...resaved, modifiedAt: now })
     .where(and(eq(bookmarks.userId, ctx.user.id), eq(bookmarks.id, alreadyExists.id)))
   await Promise.all([
-    triggerSearchReindex(alreadyExists.id, { groupId: ctx.user.id }),
-    new WebhooksService(ctx.db).triggerWebhook(alreadyExists.id, 'edited', ctx.user.id, {
+    triggerSearchReindex(ctx.env, alreadyExists.id, { groupId: ctx.user.id }),
+    new WebhooksService(ctx.db, ctx.env).triggerWebhook(alreadyExists.id, 'edited', ctx.user.id, ctx.env, {
       groupId: ctx.user.id,
     }),
   ])
@@ -569,144 +614,172 @@ async function validateCreateBookmarkAssets(ctx: AuthedContext, input: CreateBoo
   }
 }
 
-function insertCreatedBookmark(ctx: AuthedContext, input: CreateBookmarkInput): ZBookmark & { alreadyExists: boolean } {
-  return ctx.db.transaction(
-    tx => {
-      const quotaResult = QuotaService.canCreateBookmarkInTransaction(tx, ctx.user.id)
-      if (!quotaResult.result) {
-        throw forbidden(quotaResult.reason)
-      }
+async function insertCreatedBookmark(
+  ctx: AuthedContext,
+  input: CreateBookmarkInput,
+): Promise<ZBookmark & { alreadyExists: boolean }> {
+  const quotaResult = await QuotaService.canCreateBookmark(ctx.db, ctx.user.id, ctx.env)
+  if (!quotaResult.result) {
+    throw forbidden(quotaResult.reason)
+  }
 
-      const [bookmark] = tx
-        .insert(bookmarks)
+  const bookmarkId = globalThis.crypto.randomUUID()
+  const insertBookmarkStmt = ctx.db
+    .insert(bookmarks)
+    .values({
+      id: bookmarkId,
+      userId: ctx.user.id,
+      title: input.title,
+      type: input.type,
+      archived: input.archived,
+      favourited: input.favourited,
+      note: input.note,
+      summary: input.summary,
+      createdAt: input.createdAt,
+      source: input.source,
+      summarizationStatus: 'pending',
+    })
+    .returning()
+
+  switch (input.type) {
+    case BookmarkTypes.LINK: {
+      const insertLinkStmt = ctx.db
+        .insert(bookmarkLinks)
         .values({
-          userId: ctx.user.id,
-          title: input.title,
-          type: input.type,
-          archived: input.archived,
-          favourited: input.favourited,
-          note: input.note,
-          summary: input.summary,
-          createdAt: input.createdAt,
-          source: input.source,
-          summarizationStatus: 'pending',
+          id: bookmarkId,
+          url: input.url.trim(),
         })
         .returning()
-        .all()
-
-      let content: ZBookmarkContent
-      const insertedAssets: ZBookmark['assets'] = []
-
-      switch (input.type) {
-        case BookmarkTypes.LINK: {
-          const [link] = tx
-            .insert(bookmarkLinks)
-            .values({
-              id: bookmark.id,
-              url: input.url.trim(),
-            })
-            .returning()
-            .all()
-          if (input.precrawledArchiveId !== undefined && input.precrawledArchiveId.length > 0) {
-            const linkedAsset = tx
-              .update(assets)
-              .set({
-                bookmarkId: bookmark.id,
-                assetType: AssetTypes.LINK_PRECRAWLED_ARCHIVE,
-              })
-              .where(and(eq(assets.id, input.precrawledArchiveId), eq(assets.userId, ctx.user.id)))
-              .returning()
-              .all()
-              .at(0)
-            if (linkedAsset !== undefined) {
-              insertedAssets.push({
-                id: linkedAsset.id,
-                assetType: 'precrawledArchive',
-                fileName: linkedAsset.fileName,
-                size: linkedAsset.size,
-              })
-            }
-          }
-          content = {
+      if (input.precrawledArchiveId !== undefined && input.precrawledArchiveId.length > 0) {
+        const updateAssetStmt = ctx.db
+          .update(assets)
+          .set({
+            bookmarkId,
+            assetType: AssetTypes.LINK_PRECRAWLED_ARCHIVE,
+          })
+          .where(and(eq(assets.id, input.precrawledArchiveId), eq(assets.userId, ctx.user.id)))
+          .returning()
+        const [[bookmark], [link], updatedAssets] = await ctx.db.batch([
+          insertBookmarkStmt,
+          insertLinkStmt,
+          updateAssetStmt,
+        ])
+        const linkedAsset = updatedAssets.at(0)
+        return {
+          ...bookmark,
+          firstCreatedAt: bookmark.dbCreatedAt,
+          tags: [],
+          assets:
+            linkedAsset !== undefined
+              ? [
+                  {
+                    id: linkedAsset.id,
+                    assetType: 'precrawledArchive',
+                    fileName: linkedAsset.fileName,
+                    size: linkedAsset.size,
+                  },
+                ]
+              : [],
+          content: {
             type: BookmarkTypes.LINK,
             ...link,
             precrawledArchiveAssetId: input.precrawledArchiveId,
-          }
-          break
-        }
-        case BookmarkTypes.TEXT: {
-          const [text] = tx
-            .insert(bookmarkTexts)
-            .values({
-              id: bookmark.id,
-              text: input.text,
-              sourceUrl: input.sourceUrl,
-            })
-            .returning()
-            .all()
-          content = {
-            type: BookmarkTypes.TEXT,
-            text: text.text ?? '',
-            sourceUrl: text.sourceUrl,
-          }
-          break
-        }
-        case BookmarkTypes.ASSET: {
-          const [asset] = tx
-            .insert(bookmarkAssets)
-            .values({
-              id: bookmark.id,
-              assetType: input.assetType,
-              assetId: input.assetId,
-              content: null,
-              metadata: null,
-              fileName: input.fileName ?? null,
-              sourceUrl: input.sourceUrl ?? null,
-            })
-            .returning()
-            .all()
-          const linkedAsset = tx
-            .update(assets)
-            .set({
-              bookmarkId: bookmark.id,
-              assetType: AssetTypes.BOOKMARK_ASSET,
-            })
-            .where(and(eq(assets.id, input.assetId), eq(assets.userId, ctx.user.id)))
-            .returning()
-            .all()
-            .at(0)
-          if (linkedAsset !== undefined) {
-            insertedAssets.push({
-              id: linkedAsset.id,
-              assetType: 'bookmarkAsset',
-              fileName: linkedAsset.fileName,
-              size: linkedAsset.size,
-            })
-          }
-          content = {
-            type: BookmarkTypes.ASSET,
-            assetType: asset.assetType,
-            assetId: asset.assetId,
-            fileName: asset.fileName,
-            sourceUrl: asset.sourceUrl,
-            size: linkedAsset?.size ?? null,
-            content: asset.content,
-          }
-          break
+          },
+          alreadyExists: false,
         }
       }
-
+      const [[bookmark], [link]] = await ctx.db.batch([insertBookmarkStmt, insertLinkStmt])
       return {
         ...bookmark,
         firstCreatedAt: bookmark.dbCreatedAt,
-        tags: [] as ZBookmark['tags'],
-        assets: insertedAssets,
-        content,
+        tags: [],
+        assets: [],
+        content: {
+          type: BookmarkTypes.LINK,
+          ...link,
+          precrawledArchiveAssetId: input.precrawledArchiveId,
+        },
         alreadyExists: false,
       }
-    },
-    { behavior: 'immediate' },
-  )
+    }
+    case BookmarkTypes.TEXT: {
+      const [[bookmark], [text]] = await ctx.db.batch([
+        insertBookmarkStmt,
+        ctx.db
+          .insert(bookmarkTexts)
+          .values({
+            id: bookmarkId,
+            text: input.text,
+            sourceUrl: input.sourceUrl,
+          })
+          .returning(),
+      ])
+      return {
+        ...bookmark,
+        firstCreatedAt: bookmark.dbCreatedAt,
+        tags: [],
+        assets: [],
+        content: {
+          type: BookmarkTypes.TEXT,
+          text: text.text ?? '',
+          sourceUrl: text.sourceUrl,
+        },
+        alreadyExists: false,
+      }
+    }
+    case BookmarkTypes.ASSET: {
+      const [[bookmark], [asset], updatedAssets] = await ctx.db.batch([
+        insertBookmarkStmt,
+        ctx.db
+          .insert(bookmarkAssets)
+          .values({
+            id: bookmarkId,
+            assetType: input.assetType,
+            assetId: input.assetId,
+            content: null,
+            metadata: null,
+            fileName: input.fileName ?? null,
+            sourceUrl: input.sourceUrl ?? null,
+          })
+          .returning(),
+        ctx.db
+          .update(assets)
+          .set({
+            bookmarkId,
+            assetType: AssetTypes.BOOKMARK_ASSET,
+          })
+          .where(and(eq(assets.id, input.assetId), eq(assets.userId, ctx.user.id)))
+          .returning(),
+      ])
+      const linkedAsset = updatedAssets.at(0)
+      return {
+        ...bookmark,
+        firstCreatedAt: bookmark.dbCreatedAt,
+        tags: [],
+        assets:
+          linkedAsset !== undefined
+            ? [
+                {
+                  id: linkedAsset.id,
+                  assetType: 'bookmarkAsset',
+                  fileName: linkedAsset.fileName,
+                  size: linkedAsset.size,
+                },
+              ]
+            : [],
+        content: {
+          type: BookmarkTypes.ASSET,
+          assetType: asset.assetType,
+          assetId: asset.assetId,
+          fileName: asset.fileName,
+          sourceUrl: asset.sourceUrl,
+          size: linkedAsset?.size ?? null,
+          content: asset.content,
+        },
+        alreadyExists: false,
+      }
+    }
+  }
 }
 
 async function enqueueCreatedBookmarkJobs(
@@ -714,7 +787,7 @@ async function enqueueCreatedBookmarkJobs(
   created: ZBookmark,
   crawlPriority: CreateBookmarkInput['crawlPriority'],
 ): Promise<void> {
-  bookmarkCreationCounter.labels(created.source ?? 'unknown').inc()
+  const config = getServerConfig(ctx.env)
   addLogFields({
     'bookmark.id': created.id,
     'bookmark.type': created.content.type,
@@ -731,12 +804,13 @@ async function enqueueCreatedBookmarkJobs(
   switch (created.content.type) {
     case BookmarkTypes.LINK: {
       const crawlerQueue = shouldUseLowPriority ? LowPriorityCrawlerQueue : LinkCrawlerQueue
-      await crawlerQueue.enqueue({ bookmarkId: created.id }, enqueueOpts)
+      await crawlerQueue.enqueue(ctx.env, { bookmarkId: created.id }, enqueueOpts)
       break
     }
     case BookmarkTypes.TEXT: {
-      if (serverConfig.embedding.enableAutoIndexing) {
+      if (config.embedding.enableAutoIndexing) {
         await EmbeddingsQueue.enqueue(
+          ctx.env,
           {
             bookmarkId: created.id,
             type: 'embed',
@@ -745,13 +819,13 @@ async function enqueueCreatedBookmarkJobs(
           enqueueOpts,
         )
       } else {
-        await OpenAIQueue.enqueue({ bookmarkId: created.id, type: 'tag' }, enqueueOpts)
+        await OpenAIQueue.enqueue(ctx.env, { bookmarkId: created.id, type: 'tag' }, enqueueOpts)
       }
-      await OpenAIQueue.enqueue({ bookmarkId: created.id, type: 'summarize' }, enqueueOpts)
+      await OpenAIQueue.enqueue(ctx.env, { bookmarkId: created.id, type: 'summarize' }, enqueueOpts)
       break
     }
     case BookmarkTypes.ASSET: {
-      await AssetPreprocessingQueue.enqueue({ bookmarkId: created.id, fixMode: false }, enqueueOpts)
+      await AssetPreprocessingQueue.enqueue(ctx.env, { bookmarkId: created.id, fixMode: false }, enqueueOpts)
       break
     }
     case BookmarkTypes.UNKNOWN:
@@ -759,9 +833,9 @@ async function enqueueCreatedBookmarkJobs(
   }
 
   await Promise.all([
-    RuleEngine.triggerOnEvent(created.userId, created.id, [{ type: 'bookmarkAdded' }], enqueueOpts, ctx.db),
-    triggerSearchReindex(created.id, enqueueOpts),
-    new WebhooksService(ctx.db).triggerWebhook(created.id, 'created', created.userId, enqueueOpts),
+    RuleEngine.triggerOnEvent(created.userId, created.id, [{ type: 'bookmarkAdded' }], ctx.db, ctx.env, enqueueOpts),
+    triggerSearchReindex(ctx.env, created.id, enqueueOpts),
+    new WebhooksService(ctx.db, ctx.env).triggerWebhook(created.id, 'created', created.userId, ctx.env, enqueueOpts),
   ])
 }
 
@@ -828,58 +902,62 @@ function buildCommonBookmarkUpdateData(input: UpdateBookmarkInput) {
   return commonUpdateData
 }
 
-function applyBookmarkUpdateInTransaction(ctx: AuthedContext, input: UpdateBookmarkInput): void {
-  ctx.db.transaction(tx => {
-    let somethingChanged = false
+async function applyBookmarkUpdate(ctx: AuthedContext, input: UpdateBookmarkInput): Promise<void> {
+  const linkUpdateData = buildLinkUpdateData(input)
+  const hasLinkUpdate = Object.keys(linkUpdateData).length > 0
+  const hasTextUpdate = input.text !== undefined && input.text !== null && input.text.length > 0
+  const hasAssetUpdate = input.assetContent !== undefined
 
-    const linkUpdateData = buildLinkUpdateData(input)
-    if (Object.keys(linkUpdateData).length > 0) {
-      const result = tx
-        .update(bookmarkLinks)
-        .set(linkUpdateData)
-        .where(eq(bookmarkLinks.id, input.bookmarkId))
-        .returning({ id: bookmarkLinks.id })
-        .all()
-      if (result.length === 0) {
-        throw badRequest('Attempting to set link attributes for non-link type bookmark')
-      }
-      somethingChanged = true
-    }
+  const [existingLink, existingText, existingAsset] = await Promise.all([
+    hasLinkUpdate
+      ? ctx.db.query.bookmarkLinks.findFirst({ where: eq(bookmarkLinks.id, input.bookmarkId), columns: { id: true } })
+      : Promise.resolve(undefined),
+    hasTextUpdate
+      ? ctx.db.query.bookmarkTexts.findFirst({ where: eq(bookmarkTexts.id, input.bookmarkId), columns: { id: true } })
+      : Promise.resolve(undefined),
+    hasAssetUpdate
+      ? ctx.db.query.bookmarkAssets.findFirst({ where: eq(bookmarkAssets.id, input.bookmarkId), columns: { id: true } })
+      : Promise.resolve(undefined),
+  ])
 
-    if (input.text !== undefined && input.text !== null && input.text.length > 0) {
-      const result = tx
-        .update(bookmarkTexts)
-        .set({ text: input.text })
-        .where(eq(bookmarkTexts.id, input.bookmarkId))
-        .returning({ id: bookmarkTexts.id })
-        .all()
-      if (result.length === 0) {
-        throw badRequest('Attempting to set link attributes for non-text type bookmark')
-      }
-      somethingChanged = true
-    }
+  if (hasLinkUpdate && !existingLink) {
+    throw badRequest('Attempting to set link attributes for non-link type bookmark')
+  }
+  if (hasTextUpdate && !existingText) {
+    throw badRequest('Attempting to set link attributes for non-text type bookmark')
+  }
+  if (hasAssetUpdate && !existingAsset) {
+    throw badRequest('Attempting to set asset content for non-asset type bookmark')
+  }
 
-    if (input.assetContent !== undefined) {
-      const result = tx
-        .update(bookmarkAssets)
-        .set({ content: input.assetContent })
-        .where(eq(bookmarkAssets.id, input.bookmarkId))
-        .returning({ id: bookmarkAssets.id })
-        .all()
-      if (result.length === 0) {
-        throw badRequest('Attempting to set asset content for non-asset type bookmark')
-      }
-      somethingChanged = true
-    }
+  const statements = []
+  if (hasLinkUpdate) {
+    statements.push(ctx.db.update(bookmarkLinks).set(linkUpdateData).where(eq(bookmarkLinks.id, input.bookmarkId)))
+  }
+  if (hasTextUpdate) {
+    statements.push(
+      ctx.db.update(bookmarkTexts).set({ text: input.text! }).where(eq(bookmarkTexts.id, input.bookmarkId)),
+    )
+  }
+  if (hasAssetUpdate) {
+    statements.push(
+      ctx.db.update(bookmarkAssets).set({ content: input.assetContent }).where(eq(bookmarkAssets.id, input.bookmarkId)),
+    )
+  }
 
-    const commonUpdateData = buildCommonBookmarkUpdateData(input)
-    if (Object.keys(commonUpdateData).length > 1 || somethingChanged) {
-      tx.update(bookmarks)
+  const commonUpdateData = buildCommonBookmarkUpdateData(input)
+  if (Object.keys(commonUpdateData).length > 1 || statements.length > 0) {
+    statements.push(
+      ctx.db
+        .update(bookmarks)
         .set(commonUpdateData)
-        .where(and(eq(bookmarks.userId, ctx.user.id), eq(bookmarks.id, input.bookmarkId)))
-        .run()
-    }
-  })
+        .where(and(eq(bookmarks.userId, ctx.user.id), eq(bookmarks.id, input.bookmarkId))),
+    )
+  }
+
+  if (statements.length > 0) {
+    await ctx.db.batch(statements as [(typeof statements)[0], ...typeof statements])
+  }
 }
 
 interface SearchHitPage {
@@ -888,137 +966,29 @@ interface SearchHitPage {
   resultCount: number
 }
 
-function buildSqliteTermCondition(db: AuthedContext['db'], term: string): SQL | undefined {
-  const pattern = `%${term}%`
-  return or(
-    ciLike(bookmarks.title, pattern),
-    ciLike(bookmarks.note, pattern),
-    ciLike(bookmarks.summary, pattern),
-    exists(
-      db
-        .select({ id: bookmarkLinks.id })
-        .from(bookmarkLinks)
-        .where(
-          and(
-            eq(bookmarkLinks.id, bookmarks.id),
-            or(
-              ciLike(bookmarkLinks.url, pattern),
-              ciLike(bookmarkLinks.title, pattern),
-              ciLike(bookmarkLinks.description, pattern),
-              ciLike(bookmarkLinks.author, pattern),
-              ciLike(bookmarkLinks.publisher, pattern),
-            ),
-          ),
-        ),
-    ),
-    exists(
-      db
-        .select({ id: bookmarkTexts.id })
-        .from(bookmarkTexts)
-        .where(
-          and(
-            eq(bookmarkTexts.id, bookmarks.id),
-            or(ciLike(bookmarkTexts.text, pattern), ciLike(bookmarkTexts.sourceUrl, pattern)),
-          ),
-        ),
-    ),
-    exists(
-      db
-        .select({ id: bookmarkAssets.id })
-        .from(bookmarkAssets)
-        .where(
-          and(
-            eq(bookmarkAssets.id, bookmarks.id),
-            or(
-              ciLike(bookmarkAssets.fileName, pattern),
-              ciLike(bookmarkAssets.sourceUrl, pattern),
-              ciLike(bookmarkAssets.content, pattern),
-            ),
-          ),
-        ),
-    ),
-    exists(
-      db
-        .select({ id: tagsOnBookmarks.bookmarkId })
-        .from(tagsOnBookmarks)
-        .innerJoin(bookmarkTags, eq(tagsOnBookmarks.tagId, bookmarkTags.id))
-        .where(and(eq(tagsOnBookmarks.bookmarkId, bookmarks.id), ciLike(bookmarkTags.name, pattern))),
-    ),
-  )
-}
-
-async function runSqliteSearchFallback(params: {
-  ctx: AuthedContext
-  parsedQuery: ReturnType<typeof parseSearchQuery>
-  createdAtSortOrder: 'asc' | 'desc'
-  searchLimit: number
-  searchOffset: number
-}) {
-  const conditions: (SQL | undefined)[] = [eq(bookmarks.userId, params.ctx.user.id)]
-  if (params.parsedQuery.matcher !== undefined) {
-    conditions.push(await getBookmarksConditionFromMatcher(params.ctx, params.parsedQuery.matcher))
-  }
-  const terms = params.parsedQuery.text
-    .trim()
-    .split(/\s+/)
-    .filter(term => term.length > 0)
-  for (const term of terms) {
-    conditions.push(buildSqliteTermCondition(params.ctx.db, term))
-  }
-
-  const rows = await params.ctx.db
-    .select({ id: bookmarks.id })
-    .from(bookmarks)
-    .where(and(...conditions))
-    .orderBy(
-      params.createdAtSortOrder === 'asc' ? asc(bookmarks.createdAt) : desc(bookmarks.createdAt),
-      desc(bookmarks.id),
-    )
-    .limit(params.searchLimit)
-    .offset(params.searchOffset)
-
-  return {
-    hits: rows.map((row, index) => ({
-      id: row.id,
-      score: rows.length - index,
-    })),
-    totalHits: params.searchOffset + rows.length,
-  }
-}
-
 async function runFullTextSearch(params: {
   ctx: AuthedContext
   parsedQuery: ReturnType<typeof parseSearchQuery>
-  getFilter: () => Promise<FilterQuery[]>
-  createdAtSortOrder: 'asc' | 'desc'
+  getFilterBookmarkIds: () => Promise<string[] | undefined>
+  sortOrder: 'asc' | 'desc' | 'relevance'
   searchLimit: number
   searchOffset?: number
 }) {
-  const client = await getSearchClient()
-  if (client === null) {
-    return runSqliteSearchFallback({
-      ctx: params.ctx,
-      parsedQuery: params.parsedQuery,
-      createdAtSortOrder: params.createdAtSortOrder,
-      searchLimit: params.searchLimit,
-      searchOffset: params.searchOffset ?? 0,
-    })
-  }
-  return client.search({
+  return searchBookmarksFts(params.ctx.env.DB, {
     userId: params.ctx.user.id,
     query: params.parsedQuery.text,
-    filter: await params.getFilter(),
-    sort: [{ field: 'createdAt', order: params.createdAtSortOrder }],
+    filterBookmarkIds: await params.getFilterBookmarkIds(),
+    sortOrder: params.sortOrder,
     limit: params.searchLimit,
-    ...(params.searchOffset !== undefined ? { offset: params.searchOffset } : {}),
+    offset: params.searchOffset ?? 0,
   })
 }
 
 async function runFullTextPage(params: {
   ctx: AuthedContext
   parsedQuery: ReturnType<typeof parseSearchQuery>
-  getFilter: () => Promise<FilterQuery[]>
-  createdAtSortOrder: 'asc' | 'desc'
+  getFilterBookmarkIds: () => Promise<string[] | undefined>
+  sortOrder: 'asc' | 'desc' | 'relevance'
   limit: number
   offset: number
 }): Promise<SearchHitPage> {
@@ -1040,19 +1010,18 @@ async function runFullTextPage(params: {
 async function executeBookmarkSearchMode(params: {
   ctx: AuthedContext
   parsedQuery: ReturnType<typeof parseSearchQuery>
-  getFilter: () => Promise<FilterQuery[]>
+  getFilterBookmarkIds: () => Promise<string[] | undefined>
   searchMode: z.infer<typeof zSearchBookmarksRequestSchema>['searchMode']
   sortOrder: 'asc' | 'desc' | 'relevance'
   limit: number
   offset: number
 }): Promise<SearchHitPage> {
-  const createdAtSortOrder = params.sortOrder === 'relevance' ? 'desc' : params.sortOrder
   if (params.searchMode === 'fts') {
     return runFullTextPage({
       ctx: params.ctx,
       parsedQuery: params.parsedQuery,
-      getFilter: params.getFilter,
-      createdAtSortOrder,
+      getFilterBookmarkIds: params.getFilterBookmarkIds,
+      sortOrder: params.sortOrder,
       limit: params.limit,
       offset: params.offset,
     })
@@ -1067,32 +1036,18 @@ async function executeBookmarkSearchMode(params: {
     return runFullTextPage({
       ctx: params.ctx,
       parsedQuery: params.parsedQuery,
-      getFilter: params.getFilter,
-      createdAtSortOrder,
+      getFilterBookmarkIds: params.getFilterBookmarkIds,
+      sortOrder: params.sortOrder,
       limit: params.limit,
       offset: params.offset,
     })
   }
 
   const hasQueryText = params.parsedQuery.text.trim().length > 0
-  let semanticInfraError: unknown
-  const semanticClients = await (async () => ({
-    embeddingClient: EmbeddingClientFactory.build(),
-    vectorStoreClient: await getVectorStoreClient(),
-  }))().catch((error: unknown) => {
-    if (params.searchMode === 'semantic') {
-      throw error
-    }
-    semanticInfraError = error
-    return null
-  })
+  const embeddingClient = EmbeddingClientFactory.build(params.ctx.env)
+  const hasVectorize = params.ctx.env.VECTORIZE !== undefined
 
-  if (
-    !hasQueryText ||
-    semanticClients === null ||
-    semanticClients.embeddingClient === null ||
-    semanticClients.vectorStoreClient === null
-  ) {
+  if (!hasQueryText || embeddingClient === null || !hasVectorize) {
     if (params.searchMode === 'semantic') {
       throw badRequest(
         hasQueryText
@@ -1100,24 +1055,23 @@ async function executeBookmarkSearchMode(params: {
           : 'Semantic search requires a non-empty text query',
       )
     }
-    return degradeToFullText(semanticInfraError)
+    return degradeToFullText()
   }
 
   if (params.sortOrder !== 'relevance') {
     throw badRequest('Semantic and hybrid search only support relevance sorting')
   }
 
-  const { embeddingClient, vectorStoreClient } = semanticClients
   const runSemanticSearch = async (searchLimit: number) => {
     const embeddingResponse = await embeddingClient.generateEmbeddingFromText([params.parsedQuery.text])
     const vector = embeddingResponse.embeddings.at(0)
     if (vector === undefined) {
       throw internalError('Embedding provider returned no query embedding')
     }
-    return vectorStoreClient.search({
+    return queryVectors(params.ctx.env, {
       userId: params.ctx.user.id,
       vector,
-      filter: await params.getFilter(),
+      filterBookmarkIds: await params.getFilterBookmarkIds(),
       limit: searchLimit,
       rankingScoreThreshold: semanticScoreThreshold,
     })
@@ -1136,8 +1090,8 @@ async function executeBookmarkSearchMode(params: {
     runFullTextSearch({
       ctx: params.ctx,
       parsedQuery: params.parsedQuery,
-      getFilter: params.getFilter,
-      createdAtSortOrder,
+      getFilterBookmarkIds: params.getFilterBookmarkIds,
+      sortOrder: 'relevance',
       searchLimit: hybridCandidatesPerSource,
     }),
     runSemanticSearch(hybridCandidatesPerSource),
@@ -1223,7 +1177,11 @@ export class Bookmark extends BareBookmark {
     this.bookmark = bookmark
   }
 
-  private static async toZodSchema(bookmark: BookmarkQueryReturnType, includeContent: boolean): Promise<ZBookmark> {
+  private static async toZodSchema(
+    bookmark: BookmarkQueryReturnType,
+    includeContent: boolean,
+    env: LitekeepEnv,
+  ): Promise<ZBookmark> {
     const { tagsOnBookmarks: rawTags, link, text, asset, assets: rawAssets, ...rest } = bookmark
 
     let content: ZBookmarkContent = {
@@ -1243,7 +1201,7 @@ export class Bookmark extends BareBookmark {
         description: link.description,
         imageUrl: link.imageUrl,
         favicon: link.favicon,
-        htmlContent: includeContent ? await Bookmark.getBookmarkHtmlContent(link, bookmark.userId) : null,
+        htmlContent: includeContent ? await Bookmark.getBookmarkHtmlContent(link, bookmark.userId, env) : null,
         readerViewStatus: link.readerViewStatus,
         readerViewScore: link.readerViewScore,
         preferredPreview: getPreferredLinkPreview({
@@ -1317,7 +1275,7 @@ export class Bookmark extends BareBookmark {
     if (!(await BareBookmark.isAllowedToAccessBookmark(ctx, bookmark))) {
       throw notFound('Bookmark not found')
     }
-    return Bookmark.fromData(ctx, await Bookmark.toZodSchema(bookmark, includeContent))
+    return Bookmark.fromData(ctx, await Bookmark.toZodSchema(bookmark, includeContent, ctx.env))
   }
 
   static fromData(ctx: AuthedContext, data: ZBookmark): Bookmark {
@@ -1350,7 +1308,7 @@ export class Bookmark extends BareBookmark {
     if (bookmark.link !== null && bookmark.link !== undefined) {
       const htmlContentPreview = await (async () => {
         try {
-          const content = await Bookmark.getBookmarkHtmlContent(bookmark.link, bookmark.userId)
+          const content = await Bookmark.getBookmarkHtmlContent(bookmark.link, bookmark.userId, ctx.env)
           return content !== null && content.length > 0 ? content.substring(0, 1000) : null
         } catch {
           return null
@@ -1391,19 +1349,21 @@ export class Bookmark extends BareBookmark {
       attachedBy: t.attachedBy,
     }))
 
-    const assetsWithUrls = bookmark.assets.map(a => {
-      const expiresAt = Date.now() + 10 * 60 * 1000
-      const url = !privacyRedactedAssetTypes.has(a.assetType)
-        ? Asset.getPublicSignedAssetUrl(a.id, bookmark.userId, expiresAt)
-        : null
+    const assetsWithUrls = await Promise.all(
+      bookmark.assets.map(async a => {
+        const expiresAt = Date.now() + 10 * 60 * 1000
+        const url = !privacyRedactedAssetTypes.has(a.assetType)
+          ? await Asset.getPublicSignedAssetUrl(a.id, bookmark.userId, expiresAt, ctx.env)
+          : null
 
-      return {
-        id: a.id,
-        assetType: a.assetType,
-        size: a.size,
-        url,
-      }
-    })
+        return {
+          id: a.id,
+          assetType: a.assetType,
+          size: a.size,
+          url,
+        }
+      }),
+    )
 
     return {
       id: bookmark.id,
@@ -1490,7 +1450,7 @@ export class Bookmark extends BareBookmark {
     const bookmarksArr = assembleBookmarksFromRows(results, tagRows, assetRows)
 
     if (input.includeContent) {
-      await hydrateLinkHtmlAssets(bookmarksArr)
+      await hydrateLinkHtmlAssets(bookmarksArr, ctx.env)
     }
 
     sortLoadedBookmarks(bookmarksArr, input.sortOrder)
@@ -1523,12 +1483,12 @@ export class Bookmark extends BareBookmark {
     }
   }
 
-  asReadableContent(format: ZBookmarkReadableContentFormat): ZBookmarkReadableContent {
+  async asReadableContent(format: ZBookmarkReadableContentFormat): Promise<ZBookmarkReadableContent> {
     let content: string
     switch (this.bookmark.content.type) {
       case BookmarkTypes.LINK: {
         const htmlContent = this.bookmark.content.htmlContent ?? ''
-        content = format === 'markdown' ? turndownService.turndown(htmlContent) : htmlToPlainText(htmlContent)
+        content = format === 'markdown' ? htmlToMarkdown(htmlContent) : htmlToPlainText(htmlContent)
         break
       }
       case BookmarkTypes.TEXT:
@@ -1543,7 +1503,7 @@ export class Bookmark extends BareBookmark {
     }
 
     content = content.replace(/\r\n?/g, '\n').trim()
-    const contentVersion = `sha256:${createHash('sha256').update(format).update('\0').update(content).digest('hex')}`
+    const contentVersion = `sha256:${await sha256Hex(`${format}\0${content}`)}`
 
     return {
       bookmarkId: this.bookmark.id,
@@ -1554,11 +1514,11 @@ export class Bookmark extends BareBookmark {
     }
   }
 
-  asPublicBookmark(): ZPublicBookmark {
-    const getPublicSignedAssetUrl = (assetId: string) =>
-      Asset.getPublicSignedAssetUrl(assetId, this.bookmark.userId, getAlignedExpiry(3600, 900))
+  async asPublicBookmark(): Promise<ZPublicBookmark> {
+    const getPublicSignedAssetUrl = async (assetId: string) =>
+      Asset.getPublicSignedAssetUrl(assetId, this.bookmark.userId, getAlignedExpiry(3600, 900), this.ctx.env)
 
-    const getContent = (content: ZBookmarkContent): ZPublicBookmark['content'] => {
+    const getContent = async (content: ZBookmarkContent): Promise<ZPublicBookmark['content']> => {
       switch (content.type) {
         case BookmarkTypes.LINK:
           return {
@@ -1575,7 +1535,7 @@ export class Bookmark extends BareBookmark {
             type: BookmarkTypes.ASSET,
             assetType: content.assetType,
             assetId: content.assetId,
-            assetUrl: getPublicSignedAssetUrl(content.assetId),
+            assetUrl: await getPublicSignedAssetUrl(content.assetId),
             fileName: content.fileName,
             sourceUrl: content.sourceUrl,
           }
@@ -1585,7 +1545,7 @@ export class Bookmark extends BareBookmark {
       }
     }
 
-    const getBannerImageUrl = (content: ZBookmarkContent): string | null => {
+    const getBannerImageUrl = async (content: ZBookmarkContent): Promise<string | null> => {
       switch (content.type) {
         case BookmarkTypes.LINK: {
           const assetIdOrUrl = getBookmarkLinkAssetIdOrUrl(content)
@@ -1618,14 +1578,19 @@ export class Bookmark extends BareBookmark {
       }
     }
 
+    const [content, bannerImageUrl] = await Promise.all([
+      getContent(this.bookmark.content),
+      getBannerImageUrl(this.bookmark.content),
+    ])
+
     return {
       id: this.bookmark.id,
       createdAt: this.bookmark.createdAt,
       modifiedAt: this.bookmark.modifiedAt,
       title: getBookmarkTitle(this.bookmark),
       tags: this.bookmark.tags.map(t => t.name),
-      content: getContent(this.bookmark.content),
-      bannerImageUrl: getBannerImageUrl(this.bookmark.content),
+      content,
+      bannerImageUrl,
     }
   }
 
@@ -1638,13 +1603,15 @@ export class Bookmark extends BareBookmark {
       htmlContent: string | null
     },
     userId: string,
+    env: LitekeepEnv,
   ): Promise<string | null> {
     if (contentAssetId !== null && contentAssetId.length > 0) {
       const asset = await readAsset({
+        env,
         userId,
         assetId: contentAssetId,
       })
-      return asset.asset.toString('utf8')
+      return textDecoder.decode(asset.asset)
     }
     if (htmlContent !== null && htmlContent.length > 0) {
       return htmlContent
@@ -1661,8 +1628,9 @@ export class Bookmark extends BareBookmark {
       htmlContent: string | null
     },
     userId: string,
+    env: LitekeepEnv,
   ): Promise<string | null> {
-    const content = await Bookmark.getBookmarkHtmlContent({ contentAssetId, htmlContent }, userId)
+    const content = await Bookmark.getBookmarkHtmlContent({ contentAssetId, htmlContent }, userId, env)
     if (content === null || content.length === 0) {
       return null
     }
@@ -1674,7 +1642,11 @@ export class Bookmark extends BareBookmark {
     if (this.bookmark.content.type === BookmarkTypes.ASSET) {
       assetIds.add(this.bookmark.content.assetId)
     }
-    await Promise.all(Array.from(assetIds).map(async assetId => deleteAsset({ userId: this.bookmark.userId, assetId })))
+    await Promise.all(
+      Array.from(assetIds).map(async assetId =>
+        deleteAsset({ env: this.ctx.env, userId: this.bookmark.userId, assetId }),
+      ),
+    )
   }
 
   async delete(): Promise<void> {
@@ -1685,6 +1657,7 @@ export class Bookmark extends BareBookmark {
       .returning({ id: bookmarks.id })
 
     await SearchIndexingQueue.enqueue(
+      this.ctx.env,
       {
         bookmarkId: this.bookmark.id,
         type: 'delete',
@@ -1693,6 +1666,7 @@ export class Bookmark extends BareBookmark {
       { groupId: this.ctx.user.id },
     )
     await EmbeddingsQueue.enqueue(
+      this.ctx.env,
       {
         bookmarkId: this.bookmark.id,
         type: 'delete',
@@ -1701,9 +1675,15 @@ export class Bookmark extends BareBookmark {
       { groupId: this.ctx.user.id },
     )
 
-    await new WebhooksService(this.ctx.db).triggerWebhook(this.bookmark.id, 'deleted', this.bookmark.userId, {
-      groupId: this.ctx.user.id,
-    })
+    await new WebhooksService(this.ctx.db, this.ctx.env).triggerWebhook(
+      this.bookmark.id,
+      'deleted',
+      this.bookmark.userId,
+      this.ctx.env,
+      {
+        groupId: this.ctx.user.id,
+      },
+    )
     if (deleted.length > 0) {
       await this.cleanupAssets()
     }
@@ -1805,7 +1785,7 @@ export const bookmarksService = {
 
       await validateCreateBookmarkAssets(ctx, input)
 
-      const created = insertCreatedBookmark(ctx, input)
+      const created = await insertCreatedBookmark(ctx, input)
       await enqueueCreatedBookmarkJobs(ctx, created, input.crawlPriority)
 
       return created
@@ -1893,7 +1873,7 @@ export const bookmarksService = {
     const bare = await BareBookmark.bareFromId(ctx, input.bookmarkId)
     bare.ensureOwnership()
 
-    applyBookmarkUpdateInTransaction(ctx, input)
+    await applyBookmarkUpdate(ctx, input)
 
     const updatedBookmark = (await Bookmark.fromId(ctx, input.bookmarkId, false)).asZBookmark()
 
@@ -1922,14 +1902,14 @@ export const bookmarksService = {
           ...(input.favourited === true ? ['favourited' as const] : []),
           ...(input.archived === true ? ['archived' as const] : []),
         ].map(t => ({ type: t })),
-        undefined,
         ctx.db,
+        ctx.env,
       )
     }
 
     await Promise.all([
-      triggerSearchReindex(input.bookmarkId, { groupId: ctx.user.id }),
-      new WebhooksService(ctx.db).triggerWebhook(input.bookmarkId, 'edited', updatedBookmark.userId, {
+      triggerSearchReindex(ctx.env, input.bookmarkId, { groupId: ctx.user.id }),
+      new WebhooksService(ctx.db, ctx.env).triggerWebhook(input.bookmarkId, 'edited', updatedBookmark.userId, ctx.env, {
         groupId: ctx.user.id,
       }),
     ])
@@ -1965,14 +1945,14 @@ export const bookmarksService = {
         ...(input.favourited === true ? [{ type: 'favourited' as const }] : []),
         ...(input.archived === true ? [{ type: 'archived' as const }] : []),
       ]
-      const webhooks = new WebhooksService(ctx.db)
+      const webhooks = new WebhooksService(ctx.db, ctx.env)
       await Promise.all(
         updated.flatMap(({ id }) => [
-          triggerSearchReindex(id, { groupId: ctx.user.id }),
-          webhooks.triggerWebhook(id, 'edited', ctx.user.id, {
+          triggerSearchReindex(ctx.env, id, { groupId: ctx.user.id }),
+          webhooks.triggerWebhook(id, 'edited', ctx.user.id, ctx.env, {
             groupId: ctx.user.id,
           }),
-          ...(ruleEvents.length > 0 ? [RuleEngine.triggerOnEvent(ctx.user.id, id, ruleEvents, undefined, ctx.db)] : []),
+          ...(ruleEvents.length > 0 ? [RuleEngine.triggerOnEvent(ctx.user.id, id, ruleEvents, ctx.db, ctx.env)] : []),
         ]),
       )
     }
@@ -2022,15 +2002,15 @@ export const bookmarksService = {
       archiveFullPage: input.archiveFullPage,
       storePdf: input.storePdf,
     }
-    await LowPriorityCrawlerQueue.enqueue(payload, {
+    await LowPriorityCrawlerQueue.enqueue(ctx.env, payload, {
       groupId: ctx.user.id,
       priority: queuePriority.low,
       idempotencyKey: buildCrawlIdempotencyKey(payload),
     })
-    ctx.db.transaction(tx => {
-      tx.update(bookmarkLinks).set({ crawlStatus: 'pending' }).where(eq(bookmarkLinks.id, input.bookmarkId)).run()
-      tx.update(bookmarks).set({ modifiedAt: new Date() }).where(eq(bookmarks.id, input.bookmarkId)).run()
-    })
+    await ctx.db.batch([
+      ctx.db.update(bookmarkLinks).set({ crawlStatus: 'pending' }).where(eq(bookmarkLinks.id, input.bookmarkId)),
+      ctx.db.update(bookmarks).set({ modifiedAt: new Date() }).where(eq(bookmarks.id, input.bookmarkId)),
+    ])
   },
 
   async preserveOfflineCopy(ctx: AuthedContext, rawInput: z.input<typeof zPreserveOfflineCopySchema>): Promise<void> {
@@ -2057,7 +2037,7 @@ export const bookmarksService = {
       storePdf: input.kind === 'pdf',
       offlineCopiesOnly: true,
     }
-    await LowPriorityCrawlerQueue.enqueue(payload, {
+    await LowPriorityCrawlerQueue.enqueue(ctx.env, payload, {
       groupId: ctx.user.id,
       priority: queuePriority.low,
       idempotencyKey: buildCrawlIdempotencyKey(payload),
@@ -2074,7 +2054,7 @@ export const bookmarksService = {
     const bare = await BareBookmark.bareFromId(ctx, rawInput.bookmarkId)
     bare.ensureOwnership()
 
-    if (!serverConfig.crawler.downloadVideoOnDemand) {
+    if (!getServerConfig(ctx.env).crawler.downloadVideoOnDemand) {
       throw forbidden('On-demand video downloads are disabled on this server')
     }
     const link = await ctx.db.query.bookmarkLinks.findFirst({
@@ -2085,6 +2065,7 @@ export const bookmarksService = {
       throw badRequest('Videos can only be preserved for link bookmarks')
     }
     await VideoWorkerQueue.enqueue(
+      ctx.env,
       {
         bookmarkId: rawInput.bookmarkId,
         url: link.url,
@@ -2185,29 +2166,28 @@ export const bookmarksService = {
       const sortOrder = input.sortOrder ?? 'relevance'
       const parsedQuery = parseSearchQuery(input.text)
 
+      const config = getServerConfig(ctx.env)
       if (
         input.searchMode !== 'fts' &&
-        (!serverConfig.experimentalFeatures.semanticSearch || !serverConfig.embedding.enableAutoIndexing)
+        (!config.experimentalFeatures.semanticSearch || !config.embedding.enableAutoIndexing)
       ) {
         throw badRequest('Semantic search is not enabled')
       }
 
-      let cachedFilterPromise: Promise<FilterQuery[]> | null = null
-      const getFilter = async (): Promise<FilterQuery[]> => {
+      let cachedFilterIdsPromise: Promise<string[] | undefined> | null = null
+      const getFilterBookmarkIds = async (): Promise<string[] | undefined> => {
         if (parsedQuery.matcher === undefined) {
-          return []
+          return undefined
         }
-        cachedFilterPromise ??= getBookmarkIdsFromMatcher(ctx, parsedQuery.matcher).then(values => [
-          { type: 'in', field: 'id', values },
-        ])
-        return cachedFilterPromise
+        cachedFilterIdsPromise ??= getBookmarkIdsFromMatcher(ctx, parsedQuery.matcher)
+        return cachedFilterIdsPromise
       }
 
       const offset = input.cursor?.offset ?? 0
       const { hits, hasMore, resultCount } = await executeBookmarkSearchMode({
         ctx,
         parsedQuery,
-        getFilter,
+        getFilterBookmarkIds,
         searchMode: input.searchMode,
         sortOrder,
         limit,
@@ -2418,19 +2398,19 @@ export const bookmarksService = {
     const allIdsToAttach = attachTagsWithNames.map(t => t.id)
     const idsToRemove = detachTagsWithNames.map(t => t.id)
 
-    const res = ctx.db.transaction(tx => {
-      let numChanges = 0
-      if (idsToRemove.length > 0) {
-        const deleted = tx
+    let numChanges = 0
+    const tagMutationStatements = []
+    if (idsToRemove.length > 0) {
+      tagMutationStatements.push(
+        ctx.db
           .delete(tagsOnBookmarks)
           .where(and(eq(tagsOnBookmarks.bookmarkId, input.bookmarkId), inArray(tagsOnBookmarks.tagId, idsToRemove)))
-          .returning({ tagId: tagsOnBookmarks.tagId })
-          .all()
-        numChanges += deleted.length
-      }
-
-      if (allIdsToAttach.length > 0) {
-        const inserted = tx
+          .returning({ tagId: tagsOnBookmarks.tagId }),
+      )
+    }
+    if (allIdsToAttach.length > 0) {
+      tagMutationStatements.push(
+        ctx.db
           .insert(tagsOnBookmarks)
           .values(
             allIdsToAttach.map(id => ({
@@ -2440,25 +2420,30 @@ export const bookmarksService = {
             })),
           )
           .onConflictDoNothing()
-          .returning({ tagId: tagsOnBookmarks.tagId })
-          .all()
-        numChanges += inserted.length
+          .returning({ tagId: tagsOnBookmarks.tagId }),
+      )
+    }
+    if (tagMutationStatements.length > 0) {
+      const results = await ctx.db.batch(
+        tagMutationStatements as [(typeof tagMutationStatements)[0], ...typeof tagMutationStatements],
+      )
+      for (const rows of results) {
+        numChanges += rows.length
       }
+    }
+    if (numChanges > 0) {
+      await ctx.db
+        .update(bookmarks)
+        .set({ modifiedAt: new Date() })
+        .where(and(eq(bookmarks.id, input.bookmarkId), eq(bookmarks.userId, ctx.user.id)))
+    }
 
-      if (numChanges > 0) {
-        tx.update(bookmarks)
-          .set({ modifiedAt: new Date() })
-          .where(and(eq(bookmarks.id, input.bookmarkId), eq(bookmarks.userId, ctx.user.id)))
-          .run()
-      }
-
-      return {
-        bookmarkId: input.bookmarkId,
-        attached: allIdsToAttach,
-        detached: idsToRemove,
-        numChanges,
-      }
-    })
+    const res = {
+      bookmarkId: input.bookmarkId,
+      attached: allIdsToAttach,
+      detached: idsToRemove,
+      numChanges,
+    }
 
     if (res.numChanges > 0) {
       await Promise.allSettled([
@@ -2475,11 +2460,11 @@ export const bookmarksService = {
               tagId: t,
             })),
           ],
-          undefined,
           ctx.db,
+          ctx.env,
         ),
-        triggerSearchReindex(input.bookmarkId, { groupId: ctx.user.id }),
-        new WebhooksService(ctx.db).triggerWebhook(input.bookmarkId, 'edited', bookmark.userId, {
+        triggerSearchReindex(ctx.env, input.bookmarkId, { groupId: ctx.user.id }),
+        new WebhooksService(ctx.db, ctx.env).triggerWebhook(input.bookmarkId, 'edited', bookmark.userId, ctx.env, {
           groupId: ctx.user.id,
         }),
       ])
@@ -2549,7 +2534,8 @@ export const bookmarksService = {
     return runWithRequestEventLog('bookmark.summarize', ctx, async () => {
       addLogFields({ 'bookmark.id': rawInput.bookmarkId })
 
-      const inferenceClient = InferenceClientFactory.build()
+      const config = getServerConfig(ctx.env)
+      const inferenceClient = InferenceClientFactory.build(ctx.env)
       if (!inferenceClient) {
         throw badRequest('No inference client configured')
       }
@@ -2584,7 +2570,7 @@ export const bookmarksService = {
 
       const linkPlainTextContent =
         bookmark.type === BookmarkTypes.LINK && bookmark.link !== null && bookmark.link !== undefined
-          ? ((await Bookmark.getBookmarkPlainTextContent(bookmark.link, ctx.user.id)) ?? '')
+          ? ((await Bookmark.getBookmarkPlainTextContent(bookmark.link, ctx.user.id, ctx.env)) ?? '')
           : ''
 
       const bookmarkDetails = buildSummarizationInput(bookmark, linkPlainTextContent)
@@ -2605,19 +2591,22 @@ export const bookmarksService = {
         columns: { inferredTagLang: true },
       })
 
-      const summaryPrompt = await buildSummaryPrompt(
-        userSettings?.inferredTagLang ?? serverConfig.inference.inferredTagLang,
+      const summaryMessages = await buildSummaryMessages(
+        userSettings?.inferredTagLang ?? config.inference.inferredTagLang,
         prompts.map(p => p.text),
         bookmarkDetails,
-        serverConfig.inference.contextLength,
+        config.inference.contextLength,
       )
 
       addLogFields({
-        'inference.prompt.size': Buffer.byteLength(summaryPrompt, 'utf8'),
+        'inference.prompt.size':
+          textEncoder.encode(summaryMessages.system).byteLength + textEncoder.encode(summaryMessages.user).byteLength,
       })
 
-      const summary = await inferenceClient.inferFromText(summaryPrompt, {
+      const summary = await inferenceClient.inferFromText(summaryMessages.user, {
         schema: null,
+        systemPrompt: summaryMessages.system,
+        cacheKey: `litekeep:summary:${ctx.user.id}`,
       })
 
       if (!summary.response) {
@@ -2625,8 +2614,10 @@ export const bookmarksService = {
       }
 
       addLogFields({
-        'inference.summary.size': Buffer.byteLength(summary.response, 'utf8'),
+        'inference.summary.size': textEncoder.encode(summary.response).byteLength,
         'inference.total_tokens': summary.totalTokens,
+        'inference.prompt_tokens': summary.promptTokens,
+        'inference.cached_tokens': summary.cachedTokens,
       })
 
       await ctx.db
@@ -2638,8 +2629,8 @@ export const bookmarksService = {
         .where(eq(bookmarks.id, rawInput.bookmarkId))
 
       await Promise.all([
-        triggerSearchReindex(rawInput.bookmarkId, { groupId: ctx.user.id }),
-        new WebhooksService(ctx.db).triggerWebhook(rawInput.bookmarkId, 'edited', bare.userId, {
+        triggerSearchReindex(ctx.env, rawInput.bookmarkId, { groupId: ctx.user.id }),
+        new WebhooksService(ctx.db, ctx.env).triggerWebhook(rawInput.bookmarkId, 'edited', bare.userId, ctx.env, {
           groupId: ctx.user.id,
         }),
       ])

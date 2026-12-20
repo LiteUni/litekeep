@@ -1,5 +1,4 @@
 import { z } from 'zod'
-import { PluginManager, PluginType } from '../config/plugins'
 
 export const zBookmarkSearchDocument = z.object({
   id: z.string(),
@@ -41,18 +40,12 @@ export type FilterQuery =
 
 export interface SearchResult {
   id: string
-  /**
-   * How well the document matches the query (higher is better). Only
-   * comparable within one response.
-   */
   score?: number
 }
 
 export interface SearchOptions {
-  /** Searches are always scoped to one user's bookmarks. */
   userId: string
   query: string
-  /** Diffeernt filters are ANDed together */
   filter?: FilterQuery[]
   limit?: number
   offset?: number
@@ -61,39 +54,22 @@ export interface SearchOptions {
 
 export interface SearchResponse {
   hits: SearchResult[]
-  /** The (estimated) total number of matches, if the index knows it. */
   totalHits?: number
   processingTimeMs: number
 }
 
 export interface IndexingOptions {
-  /**
-   * Whether to batch requests. Defaults to true.
-   * Set to false to bypass batching for improved reliability (e.g., on retries).
-   */
   batch?: boolean
 }
 
 export interface DeleteDocumentsOptions extends IndexingOptions {
-  /**
-   * The owner of the documents. Index plugins that partition data per user
-   * need it to route the delete. It's optional because delete jobs enqueued
-   * before it was added don't carry it.
-   */
   userId?: string
 }
 
 export interface SearchIndexClient {
   addDocuments: (documents: BookmarkSearchDocument[], options?: IndexingOptions) => Promise<void>
   deleteDocuments: (ids: string[], options?: DeleteDocumentsOptions) => Promise<void>
-  /**
-   * Delete every document belonging to the given user from the index.
-   */
   deleteUserDocuments: (userId: string) => Promise<void>
   search: (options: SearchOptions) => Promise<SearchResponse>
   clearIndex: () => Promise<void>
-}
-
-export async function getSearchClient(): Promise<SearchIndexClient | null> {
-  return PluginManager.getClient(PluginType.Search)
 }

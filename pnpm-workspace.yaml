@@ -15,21 +15,17 @@ blockExoticSubdeps: true
 allowBuilds:
   '@sentry/cli': true
   '@swc/core': true
-  better-sqlite3: true
   esbuild: true
-  re2: true
-  sharp: true
   simple-git-hooks: true
   skills: false
-  tesseract.js: true
   tsdown: true
+  workerd: true
   '@parcel/watcher': false
   core-js: false
   core-js-pure: false
   postman-code-generators: false
   protobufjs: false
-
-allowUnusedPatches: true
+  re2: false
 
 overrides:
   shell-quote: 1.11.0
@@ -37,6 +33,3 @@ minimumReleaseAgeExclude:
   - rolldown-plugin-dts@0.31.3
   - single-file-core@1.33.1
   - tsdown@0.23.11
-patchedDependencies:
-  '@opentelemetry/winston-transport@0.35.1': patches/@opentelemetry__winston-transport@0.35.1.patch
-  patchright-core@1.66.1: patches/patchright-core@1.66.1.patch

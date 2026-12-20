@@ -1,7 +1,8 @@
 import type { AuthedContext } from '../context/context'
+import type { LitekeepEnv } from '@liteuni/litekeep-shared/config'
 import { listCollaborators, listInvitations } from '@liteuni/litekeep-db/schema'
 import { and, eq } from 'drizzle-orm'
-import { createEmailTransporter, sendListInvitationEmail } from '../email/email'
+import { isEmailConfigured, sendListInvitationEmail } from '../email/email'
 import { badRequest, forbidden, notFound } from '../errors/app-error'
 
 export type ListCollaboratorRole = 'viewer' | 'editor'
@@ -83,10 +84,9 @@ export class ListInvitation {
       throw badRequest('Only pending invitations can be accepted')
     }
 
-    this.ctx.db.transaction(trx => {
-      trx.delete(listInvitations).where(eq(listInvitations.id, this.invitation.id)).run()
-
-      trx
+    await this.ctx.db.batch([
+      this.ctx.db.delete(listInvitations).where(eq(listInvitations.id, this.invitation.id)),
+      this.ctx.db
         .insert(listCollaborators)
         .values({
           listId: this.invitation.listId,
@@ -94,9 +94,8 @@ export class ListInvitation {
           role: this.invitation.role,
           addedBy: this.invitation.invitedBy,
         })
-        .onConflictDoNothing()
-        .run()
-    })
+        .onConflictDoNothing(),
+    ])
   }
 
   async decline(): Promise<void> {
@@ -178,6 +177,7 @@ export class ListInvitation {
           .where(eq(listInvitations.id, existingInvitation.id))
 
         await ListInvitation.sendInvitationEmail({
+          env: ctx.env,
           email,
           inviterName,
           listName,
@@ -200,6 +200,7 @@ export class ListInvitation {
       .returning({ id: listInvitations.id })
 
     await ListInvitation.sendInvitationEmail({
+      env: ctx.env,
       email,
       inviterName,
       listName,
@@ -289,18 +290,18 @@ export class ListInvitation {
   }
 
   static async sendInvitationEmail(params: {
+    env: LitekeepEnv
     email: string
     inviterName: string | null
     listName: string
     listId: string
   }): Promise<void> {
-    const transporter = createEmailTransporter()
-    if (!transporter) {
+    if (!isEmailConfigured(params.env)) {
       return
     }
     try {
       await sendListInvitationEmail(
-        transporter,
+        params.env,
         params.email,
         params.inviterName !== null && params.inviterName.length > 0 ? params.inviterName : 'A user',
         params.listName,

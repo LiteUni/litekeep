@@ -1921,7 +1921,7 @@ export interface paths {
         };
         /**
          * Get service connection statuses
-         * @description Check connectivity to search, browser, queue, and vector store backends. Requires admin role.
+         * @description Check connectivity to search, browser, queue, vector store, storage, and AI backends. Requires admin role.
          */
         get: operations["getAdminConnections"];
         put?: never;
@@ -6045,8 +6045,8 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Temporary redirect to a presigned S3 URL when direct downloads are enabled. Follow it without forwarding LiteKeep credentials. */
-            307: {
+            /** @description Partial asset content matching the requested byte Range. */
+            206: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -8847,6 +8847,18 @@ export interface operations {
                             error?: string;
                         };
                         vectorStore: {
+                            configured: boolean;
+                            connected: boolean;
+                            pluginName?: string;
+                            error?: string;
+                        };
+                        storage: {
+                            configured: boolean;
+                            connected: boolean;
+                            pluginName?: string;
+                            error?: string;
+                        };
+                        ai: {
                             configured: boolean;
                             connected: boolean;
                             pluginName?: string;

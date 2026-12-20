@@ -1,9 +1,7 @@
 import type { AuthedContext } from '../context/context'
-import dns from 'node:dns'
 import { assets, bookmarkAssets, bookmarkLinks, bookmarks, sessions, users } from '@liteuni/litekeep-db/schema'
-import serverConfig from '@liteuni/litekeep-shared/config'
+import { getServerConfig } from '@liteuni/litekeep-shared/config'
 import logger from '@liteuni/litekeep-shared/logger'
-import { PluginManager, PluginType } from '@liteuni/litekeep-shared/plugins'
 import {
   resetPasswordSchema,
   updateUserSchema,
@@ -13,9 +11,6 @@ import {
 } from '@liteuni/litekeep-shared/schemas/admin'
 import { getAdminApiKeyScope } from '@liteuni/litekeep-shared/schemas/api-keys'
 import { BookmarkTypes } from '@liteuni/litekeep-shared/schemas/bookmarks'
-import { getSearchClient } from '@liteuni/litekeep-shared/search'
-import { setUrlHostnameFromResolvedAddress } from '@liteuni/litekeep-shared/utils/url'
-import { getVectorStoreClient } from '@liteuni/litekeep-shared/vector-store'
 import { and, asc, count, eq, gt, gte, inArray, or, sum } from 'drizzle-orm'
 import { z } from 'zod'
 import { setUserPassword } from '../auth/passwords'
@@ -37,6 +32,8 @@ import {
   WebhookQueue,
   zSystemAdminMaintenanceTaskSchema,
 } from '../queues/queues'
+import { checkFtsHealth, clearAllFts } from '../search/fts'
+import { describeVectorize } from '../search/vectorize'
 import { Bookmark } from './bookmarks'
 import { User } from './users'
 import { parseInput } from './validation'
@@ -83,7 +80,7 @@ export const zPurgeBookmarksOverQuotaInputSchema = z.object({
   dryRun: z.boolean().optional().default(false),
 })
 
-interface ConnectionStatus {
+export interface ConnectionStatus {
   configured: boolean
   connected: boolean
   pluginName?: string
@@ -94,88 +91,78 @@ function formatConnectionError(error: unknown): string {
   return error instanceof Error ? error.message : 'Unknown error'
 }
 
-async function checkPluginConnection<T>(
-  pluginType: (typeof PluginType)[keyof typeof PluginType],
-  getClient: () => Promise<T | null>,
-  probe: (client: T) => Promise<void>,
-): Promise<ConnectionStatus> {
-  const status: ConnectionStatus = { configured: false, connected: false }
-  const pluginName = PluginManager.getPluginName(pluginType)
-  if (pluginName !== null && pluginName.length > 0) {
-    status.pluginName = pluginName
-  }
-  try {
-    const client = await getClient()
-    status.configured = client !== null
-    if (client !== null) {
-      await probe(client)
-      status.connected = true
-    }
-  } catch (error) {
-    status.configured = true
-    status.error = formatConnectionError(error)
-  }
-  return status
-}
-
-async function checkSearchConnection(userId: string): Promise<ConnectionStatus> {
-  return checkPluginConnection(PluginType.Search, getSearchClient, async client => {
-    await client.search({ userId, query: '', limit: 1 })
-  })
-}
-
-async function checkVectorStoreConnection(): Promise<ConnectionStatus> {
-  return checkPluginConnection(PluginType.VectorStore, getVectorStoreClient, async client => {
-    await client.getHealth()
-  })
-}
-
-async function checkBrowserConnection(): Promise<ConnectionStatus> {
-  const browserWebUrl = serverConfig.crawler.browserWebUrl
-  const browserWebSocketUrl = serverConfig.crawler.browserWebSocketUrl
-  const hasWebUrl = browserWebUrl !== undefined && browserWebUrl.length > 0
-  const hasWsUrl = browserWebSocketUrl !== undefined && browserWebSocketUrl.length > 0
+async function checkSearchConnection(ctx: AuthedContext): Promise<ConnectionStatus> {
   const status: ConnectionStatus = {
-    configured: hasWebUrl || hasWsUrl,
+    configured: true,
     connected: false,
-  }
-  if (hasWebUrl) {
-    status.pluginName = 'Browserless/Chrome'
-    try {
-      const webUrl = new URL(browserWebUrl)
-      const { address } = await dns.promises.lookup(webUrl.hostname)
-      setUrlHostnameFromResolvedAddress(webUrl, address)
-      webUrl.pathname = '/json/version'
-      const response = await fetch(webUrl.toString(), { signal: AbortSignal.timeout(5000) })
-      if (response.ok) {
-        status.connected = true
-      } else {
-        status.error = `HTTP ${response.status}: ${response.statusText}`
-      }
-    } catch (error) {
-      status.error = formatConnectionError(error)
-    }
-  } else if (hasWsUrl) {
-    status.pluginName = 'WebSocket Browser'
-    status.connected = true
-    status.error = 'WebSocket URL configured (connection check not supported)'
-  }
-  return status
-}
-
-async function checkQueueConnection(): Promise<ConnectionStatus> {
-  const status: ConnectionStatus = { configured: true, connected: false }
-  const pluginName = PluginManager.getPluginName(PluginType.Queue)
-  if (pluginName !== null && pluginName.length > 0) {
-    status.pluginName = pluginName
+    pluginName: 'Cloudflare D1 FTS5',
   }
   try {
-    await LinkCrawlerQueue.stats()
+    await checkFtsHealth(ctx.env.DB)
     status.connected = true
   } catch (error) {
     status.error = formatConnectionError(error)
   }
   return status
+}
+
+async function checkVectorStoreConnection(ctx: AuthedContext): Promise<ConnectionStatus> {
+  const configured = ctx.env.VECTORIZE !== undefined
+  const status: ConnectionStatus = {
+    configured,
+    connected: false,
+    pluginName: 'Cloudflare Vectorize',
+  }
+  if (!configured) {
+    return status
+  }
+  try {
+    status.connected = await describeVectorize(ctx.env)
+  } catch (error) {
+    status.error = formatConnectionError(error)
+  }
+  return status
+}
+
+function checkBrowserConnection(ctx: AuthedContext): ConnectionStatus {
+  const configured = ctx.env.BROWSER !== undefined
+  return {
+    configured,
+    connected: configured,
+    pluginName: 'Cloudflare Browser Run',
+  }
+}
+
+function checkQueueConnection(ctx: AuthedContext): ConnectionStatus {
+  const configured = ctx.env.QUEUE !== undefined
+  return {
+    configured,
+    connected: configured,
+    pluginName: 'Cloudflare Queues',
+  }
+}
+
+function checkStorageConnection(ctx: AuthedContext): ConnectionStatus {
+  const configured = ctx.env.ASSETS_BUCKET !== undefined
+  return {
+    configured,
+    connected: configured,
+    pluginName: 'Cloudflare R2',
+  }
+}
+
+function checkAiConnection(ctx: AuthedContext): ConnectionStatus {
+  const hasWorkersAi = ctx.env.AI !== undefined
+  const openAIApiKey = getServerConfig(ctx.env).inference.openAIApiKey
+  const hasOpenAi = openAIApiKey !== undefined && openAIApiKey.length > 0
+  const configured = hasWorkersAi || hasOpenAi
+  const pluginName =
+    hasWorkersAi && hasOpenAi ? 'Workers AI / OpenAI' : hasWorkersAi ? 'Workers AI' : hasOpenAi ? 'OpenAI' : undefined
+  return {
+    configured,
+    connected: configured,
+    ...(pluginName !== undefined ? { pluginName } : {}),
+  }
 }
 
 export const adminService = {
@@ -297,7 +284,7 @@ export const adminService = {
           bookmarkId: b.id,
           runInference: input.runInference,
         }
-        return LowPriorityCrawlerQueue.enqueue(payload, {
+        return LowPriorityCrawlerQueue.enqueue(ctx.env, payload, {
           priority: queuePriority.low,
           idempotencyKey: buildCrawlIdempotencyKey(payload),
         })
@@ -314,15 +301,14 @@ export const adminService = {
     const input = parseInput(zReindexAllBookmarksInputSchema, rawInput)
 
     if (input?.modifiedWithinSeconds === undefined) {
-      const searchIdx = await getSearchClient()
-      await searchIdx?.clearIndex()
+      await clearAllFts(ctx.env.DB)
     }
     const bookmarkIds = await ctx.db
       .select({ id: bookmarks.id })
       .from(bookmarks)
       .where(modifiedWithin(input?.modifiedWithinSeconds))
 
-    await Promise.all(bookmarkIds.map(async b => triggerSearchReindex(b.id, { priority: queuePriority.low })))
+    await Promise.all(bookmarkIds.map(async b => triggerSearchReindex(ctx.env, b.id, { priority: queuePriority.low })))
   },
 
   async regenerateAllBookmarkEmbeddings(
@@ -334,11 +320,6 @@ export const adminService = {
     const input = parseInput(zRegenerateEmbeddingsInputSchema, rawInput)
     const status = input?.status ?? 'all'
     const modifiedAtFilter = modifiedWithin(input?.modifiedWithinSeconds)
-
-    if (status === 'all' && input?.modifiedWithinSeconds === undefined) {
-      const vectorStore = await getVectorStoreClient()
-      await vectorStore?.clearIndex()
-    }
 
     const pageSize = 1000
     let cursor: string | undefined
@@ -368,6 +349,7 @@ export const adminService = {
       await Promise.all(
         ids.map(async id =>
           EmbeddingsQueue.enqueue(
+            ctx.env,
             {
               bookmarkId: id,
               type: 'embed',
@@ -401,7 +383,7 @@ export const adminService = {
 
     await Promise.all(
       bookmarkIds.map(async b =>
-        AssetPreprocessingQueue.enqueue({ bookmarkId: b.id, fixMode: true }, { priority: queuePriority.low }),
+        AssetPreprocessingQueue.enqueue(ctx.env, { bookmarkId: b.id, fixMode: true }, { priority: queuePriority.low }),
       ),
     )
   },
@@ -424,7 +406,7 @@ export const adminService = {
 
     await Promise.all(
       bookmarkIds.map(async b =>
-        OpenAIQueue.enqueue({ bookmarkId: b.id, type: input.type }, { priority: queuePriority.low }),
+        OpenAIQueue.enqueue(ctx.env, { bookmarkId: b.id, type: input.type }, { priority: queuePriority.low }),
       ),
     )
   },
@@ -436,7 +418,7 @@ export const adminService = {
     assertAdmin(ctx)
     assertApiKeyScope(ctx, getAdminApiKeyScope('jobs', 'readwrite'))
     const input = parseInput(zSystemAdminMaintenanceTaskSchema, rawInput)
-    await AdminMaintenanceQueue.enqueue(input)
+    await AdminMaintenanceQueue.enqueue(ctx.env, input)
   },
 
   async userStats(ctx: AuthedContext) {
@@ -497,13 +479,17 @@ export const adminService = {
     assertAdmin(ctx)
     assertApiKeyScope(ctx, getAdminApiKeyScope('users', 'readwrite'))
     const input = parseInput(zAdminCreateUserSchema, rawInput)
-    const created = await User.createRaw(ctx.db, {
-      name: input.name,
-      email: input.email,
-      password: input.password,
-      role: input.role,
-      emailVerified: true,
-    })
+    const created = await User.createRaw(
+      ctx.db,
+      {
+        name: input.name,
+        email: input.email,
+        password: input.password,
+        role: input.role,
+        emailVerified: true,
+      },
+      ctx.env,
+    )
     return {
       id: created.id,
       name: created.name,
@@ -598,7 +584,7 @@ export const adminService = {
 
     const enqueued = !input.dryRun && numBookmarksToDelete > 0
     if (enqueued) {
-      await AdminMaintenanceQueue.enqueue({
+      await AdminMaintenanceQueue.enqueue(ctx.env, {
         type: 'purge_bookmarks_over_quota',
         args: { userId: input.userId },
       })
@@ -621,14 +607,16 @@ export const adminService = {
     assertAdmin(ctx)
     assertApiKeyScope(ctx, getAdminApiKeyScope('system', 'read'))
 
-    const [searchEngine, vectorStore, browser, queue] = await Promise.all([
-      checkSearchConnection(ctx.user.id),
-      checkVectorStoreConnection(),
-      checkBrowserConnection(),
-      checkQueueConnection(),
-    ])
+    const [searchEngine, vectorStore] = await Promise.all([checkSearchConnection(ctx), checkVectorStoreConnection(ctx)])
 
-    return { searchEngine, browser, queue, vectorStore }
+    return {
+      searchEngine,
+      browser: checkBrowserConnection(ctx),
+      queue: checkQueueConnection(ctx),
+      vectorStore,
+      storage: checkStorageConnection(ctx),
+      ai: checkAiConnection(ctx),
+    }
   },
 
   async getBookmarkDebugInfo(ctx: AuthedContext, rawInput: { bookmarkId: string }) {
@@ -651,7 +639,7 @@ export const adminService = {
       throw badRequest('Only link bookmarks can be recrawled')
     }
     const payload = { bookmarkId: rawInput.bookmarkId }
-    await LowPriorityCrawlerQueue.enqueue(payload, {
+    await LowPriorityCrawlerQueue.enqueue(ctx.env, payload, {
       priority: queuePriority.low,
       groupId: 'admin',
       idempotencyKey: buildCrawlIdempotencyKey(payload),
@@ -667,7 +655,7 @@ export const adminService = {
     if (!bookmark) {
       throw notFound('Bookmark not found')
     }
-    await triggerSearchReindex(rawInput.bookmarkId, {
+    await triggerSearchReindex(ctx.env, rawInput.bookmarkId, {
       priority: queuePriority.low,
       groupId: 'admin',
     })
@@ -685,6 +673,7 @@ export const adminService = {
     await ctx.db.update(bookmarks).set({ embeddingStatus: 'pending' }).where(eq(bookmarks.id, rawInput.bookmarkId))
 
     await EmbeddingsQueue.enqueue(
+      ctx.env,
       {
         bookmarkId: rawInput.bookmarkId,
         type: 'embed',
@@ -705,6 +694,7 @@ export const adminService = {
       throw notFound('Bookmark not found')
     }
     await OpenAIQueue.enqueue(
+      ctx.env,
       { bookmarkId: rawInput.bookmarkId, type: 'tag' },
       { priority: queuePriority.low, groupId: 'admin' },
     )
@@ -723,6 +713,7 @@ export const adminService = {
       throw badRequest('Only link bookmarks can be summarized')
     }
     await OpenAIQueue.enqueue(
+      ctx.env,
       { bookmarkId: rawInput.bookmarkId, type: 'summarize' },
       { priority: queuePriority.low, groupId: 'admin' },
     )

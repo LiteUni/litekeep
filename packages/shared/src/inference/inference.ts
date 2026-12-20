@@ -1,20 +1,104 @@
-import { Ollama } from 'ollama'
-import OpenAI from 'openai'
-import { zodResponseFormat } from 'openai/helpers/zod'
+import type { ServerConfig } from '../config/config'
+import type { LitekeepEnv, WorkersAiBinding } from '../config/env'
 import { z } from 'zod'
-import serverConfig from '../config/config'
+import { getServerConfig } from '../config/config'
 import logger from '../config/logger'
-import { createCustomFetch } from './custom-fetch'
 
 export interface InferenceResponse {
   response: string
   totalTokens: number | undefined
+  promptTokens?: number
+  cachedTokens?: number
 }
 
 export interface EmbeddingResponse {
   embeddings: number[][]
   totalTokens: number | undefined
   promptTokens: number | undefined
+}
+
+export interface InferenceOptions {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  schema: z.ZodSchema<any> | null
+  abortSignal?: AbortSignal
+  systemPrompt?: string
+  cacheKey?: string
+}
+
+export interface EmbeddingClient {
+  generateEmbeddingFromText: (inputs: string[]) => Promise<EmbeddingResponse>
+}
+
+export interface InferenceClient extends EmbeddingClient {
+  inferFromText: (prompt: string, opts: Partial<InferenceOptions>) => Promise<InferenceResponse>
+  inferFromImage: (
+    prompt: string,
+    contentType: string,
+    image: string,
+    opts: Partial<InferenceOptions>,
+  ) => Promise<InferenceResponse>
+}
+
+export type ReasoningEffort = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh'
+export type OutputSchemaMode = 'structured' | 'json' | 'plain'
+
+export interface OpenAIInferenceConfig {
+  apiKey: string
+  baseURL?: string
+  timeoutSec?: number
+  serviceTier?: 'auto' | 'default' | 'flex'
+  textModel: string
+  imageModel: string
+  embeddingModel?: string
+  embeddingDimensions?: number
+  embeddingDimensionOverride?: number
+  contextLength: number
+  maxOutputTokens: number
+  useMaxCompletionTokens: boolean
+  reasoningEffort?: ReasoningEffort
+  /** Non-reasoning image models (e.g. gpt-4o-mini) reject reasoning_effort, so keep it separate */
+  imageReasoningEffort?: ReasoningEffort
+  outputSchema: OutputSchemaMode
+}
+
+export interface OpenAIEmbeddingConfig {
+  apiKey: string
+  baseURL?: string
+  timeoutSec?: number
+  textModel?: string
+  dimensions?: number
+  dimensionOverride?: number
+}
+
+export interface WorkersAiInferenceConfig {
+  ai: WorkersAiBinding
+  textModel: string
+  visionModel: string
+  embeddingModel: string
+  maxOutputTokens: number
+}
+
+const defaultOpenAIBaseUrl = 'https://api.openai.com/v1'
+const defaultInferenceOptions: InferenceOptions = { schema: null }
+const remoteOnlyBindingPattern = /needs to be run remotely/i
+
+export function isRemoteOnlyBindingError(error: unknown): boolean {
+  if (error === null || error === undefined) {
+    return false
+  }
+  const message =
+    error instanceof Error
+      ? error.message
+      : typeof error === 'object' && 'message' in error && typeof error.message === 'string'
+        ? error.message
+        : String(error)
+  if (remoteOnlyBindingPattern.test(message)) {
+    return true
+  }
+  if (typeof error === 'object' && 'cause' in error && error.cause !== undefined && error.cause !== null) {
+    return isRemoteOnlyBindingError(error.cause)
+  }
+  return false
 }
 
 function isNumberArray(value: unknown): value is number[] {
@@ -25,8 +109,11 @@ function isNumberArray2D(value: unknown): value is number[][] {
   return Array.isArray(value) && value.every(isNumberArray)
 }
 
-function validateEmbeddingDimensions(embeddings: number[][]): void {
-  const expectedDimensions = serverConfig.embedding.dimensions
+function normalizeBaseUrl(baseURL?: string): string {
+  return (baseURL ?? defaultOpenAIBaseUrl).replace(/\/+$/, '')
+}
+
+function validateEmbeddingDimensions(embeddings: number[][], expectedDimensions: number): void {
   for (const [index, embedding] of embeddings.entries()) {
     if (embedding.length !== expectedDimensions) {
       throw new Error(
@@ -38,11 +125,14 @@ function validateEmbeddingDimensions(embeddings: number[][]): void {
 
 function parseEmbeddingResponse(response: unknown): number[][] {
   if (response === null || response === undefined || typeof response !== 'object') {
-    throw new Error(`Got invalid embedding response from inference provider`)
+    throw new Error('Got invalid embedding response from inference provider')
   }
 
   if ('data' in response && Array.isArray(response.data)) {
     const items: unknown[] = response.data
+    if (isNumberArray2D(items)) {
+      return items
+    }
     return items.map(item => {
       if (
         item !== null &&
@@ -53,7 +143,7 @@ function parseEmbeddingResponse(response: unknown): number[][] {
       ) {
         return item.embedding
       }
-      throw new Error(`Got embedding response item without a numeric embedding array`)
+      throw new Error('Got embedding response item without a numeric embedding array')
     })
   }
 
@@ -74,21 +164,35 @@ function getNumericField(value: Record<string, unknown>, field: string): number 
   return typeof raw === 'number' && Number.isFinite(raw) ? raw : undefined
 }
 
-function parseEmbeddingUsage(response: unknown): {
+function getNonNegativeNumericField(value: Record<string, unknown>, field: string): number | undefined {
+  const raw = value[field]
+  return typeof raw === 'number' && Number.isFinite(raw) && raw >= 0 ? raw : undefined
+}
+
+function parseTokenUsage(response: unknown): {
   promptTokens: number | undefined
   totalTokens: number | undefined
+  cachedTokens: number | undefined
 } {
   if (response === null || response === undefined || typeof response !== 'object') {
-    return { promptTokens: undefined, totalTokens: undefined }
+    return { promptTokens: undefined, totalTokens: undefined, cachedTokens: undefined }
   }
 
   const responseObj = response as Record<string, unknown>
   const usage = responseObj.usage
   if (usage !== null && usage !== undefined && typeof usage === 'object') {
     const usageObj = usage as Record<string, unknown>
+    const promptDetails = usageObj.prompt_tokens_details
+    const cachedTokens =
+      (promptDetails !== null && promptDetails !== undefined && typeof promptDetails === 'object'
+        ? getNonNegativeNumericField(promptDetails as Record<string, unknown>, 'cached_tokens')
+        : undefined) ??
+      getNonNegativeNumericField(usageObj, 'prompt_cache_hit_tokens') ??
+      getNonNegativeNumericField(usageObj, 'cache_read_input_tokens')
     return {
       promptTokens: getNumericField(usageObj, 'prompt_tokens'),
       totalTokens: getNumericField(usageObj, 'total_tokens'),
+      cachedTokens,
     }
   }
 
@@ -97,432 +201,468 @@ function parseEmbeddingUsage(response: unknown): {
   const totalTokens =
     getNumericField(responseObj, 'total_tokens') ?? getNumericField(responseObj, 'eval_count') ?? promptTokens
 
-  return { promptTokens, totalTokens }
+  return { promptTokens, totalTokens, cachedTokens: undefined }
 }
 
-export interface InferenceOptions {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  schema: z.ZodSchema<any> | null
-  abortSignal?: AbortSignal
-}
-
-const defaultInferenceOptions: InferenceOptions = {
-  schema: null,
-}
-
-export interface EmbeddingClient {
-  generateEmbeddingFromText: (inputs: string[]) => Promise<EmbeddingResponse>
-}
-
-export interface InferenceClient extends EmbeddingClient {
-  inferFromText: (prompt: string, opts: Partial<InferenceOptions>) => Promise<InferenceResponse>
-  inferFromImage: (
-    prompt: string,
-    contentType: string,
-    image: string,
-    opts: Partial<InferenceOptions>,
-  ) => Promise<InferenceResponse>
-}
-
-function mapOpenAIResponseFormat(schema: z.ZodSchema | null, outputSchema: typeof serverConfig.inference.outputSchema) {
+function mapOpenAIResponseFormat(schema: z.ZodSchema | null, outputSchema: OutputSchemaMode) {
   if (schema === null) {
     return undefined
   }
-
-  return {
-    structured: zodResponseFormat(schema, 'schema'),
-    json: { type: 'json_object' as const },
-    plain: undefined,
-  }[outputSchema]
+  if (outputSchema === 'structured') {
+    return {
+      type: 'json_schema' as const,
+      json_schema: {
+        name: 'schema',
+        schema: z.toJSONSchema(schema),
+      },
+    }
+  }
+  if (outputSchema === 'json') {
+    return { type: 'json_object' as const }
+  }
+  return undefined
 }
 
-export interface OpenAIInferenceConfig {
-  apiKey: string
-  baseURL?: string
-  proxyUrl?: string
-  timeoutSec?: number
-  serviceTier?: typeof serverConfig.inference.openAIServiceTier
-  textModel: string
-  imageModel: string
-  contextLength: number
-  maxOutputTokens: number
-  useMaxCompletionTokens: boolean
-  reasoningEffort?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh'
-  /**
-   * Separate from reasoningEffort: the image model is often a different model,
-   * and non-reasoning models (e.g. the default gpt-4o-mini) reject the field.
-   */
-  imageReasoningEffort?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh'
-  outputSchema: 'structured' | 'json' | 'plain'
+function buildAbortSignal(timeoutSec?: number, abortSignal?: AbortSignal): AbortSignal | undefined {
+  const timeoutSignal = timeoutSec !== undefined ? AbortSignal.timeout(timeoutSec * 1000) : undefined
+  if (timeoutSignal && abortSignal) {
+    return AbortSignal.any([abortSignal, timeoutSignal])
+  }
+  return abortSignal ?? timeoutSignal
 }
 
-export interface OpenAIEmbeddingConfig {
-  apiKey: string
-  baseURL?: string
-  proxyUrl?: string
-  timeoutSec?: number
+async function postOpenAIJson(
+  config: { apiKey: string; baseURL?: string; timeoutSec?: number },
+  path: string,
+  body: Record<string, unknown>,
+  abortSignal?: AbortSignal,
+  extraHeaders?: Record<string, string>,
+): Promise<unknown> {
+  const url = `${normalizeBaseUrl(config.baseURL)}${path}`
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${config.apiKey}`,
+    'Content-Type': 'application/json',
+    'X-Title': 'LiteKeep',
+    'HTTP-Referer': 'https://github.com/LiteUni/litekeep',
+    ...extraHeaders,
+  }
+  const send = async (payload: Record<string, unknown>) =>
+    fetch(url, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payload),
+      signal: buildAbortSignal(config.timeoutSec, abortSignal),
+    })
+
+  const response = await send(body)
+  if (response.ok) {
+    return response.json()
+  }
+  const errorText = await response.text().catch(() => '')
+  if (
+    (response.status === 400 || response.status === 422) &&
+    'prompt_cache_key' in body &&
+    /prompt_cache_key|extra_forbidden/i.test(errorText)
+  ) {
+    const { prompt_cache_key: _ignoredCacheKey, user: existingUser, ...withoutCacheKey } = body
+    const retryBody = /\buser\b/i.test(errorText)
+      ? withoutCacheKey
+      : existingUser !== undefined
+        ? { ...withoutCacheKey, user: existingUser }
+        : withoutCacheKey
+    const retryResponse = await send(retryBody)
+    if (retryResponse.ok) {
+      return retryResponse.json()
+    }
+    const retryErrorText = await retryResponse.text().catch(() => '')
+    throw new Error(`OpenAI API request failed (${retryResponse.status}): ${retryErrorText}`)
+  }
+  throw new Error(`OpenAI API request failed (${response.status}): ${errorText}`)
 }
 
-function buildOpenAIClient(config: OpenAIEmbeddingConfig) {
-  return new OpenAI({
-    apiKey: config.apiKey,
-    baseURL: config.baseURL,
-    timeout: config.timeoutSec !== undefined ? config.timeoutSec * 1000 : undefined,
-    defaultHeaders: {
-      'X-Title': 'LiteKeep',
-      'HTTP-Referer': 'https://github.com/LiteUni/litekeep',
-    },
-    fetch: createCustomFetch(
-      config.timeoutSec !== undefined ? config.timeoutSec * 1000 : OpenAI.DEFAULT_TIMEOUT,
-      config.proxyUrl,
-    ),
-  })
+interface ChatCompletionShape {
+  choices?: Array<{
+    message?: {
+      content?: string | null
+      refusal?: string | null
+    }
+    finish_reason?: string | null
+  }>
+  usage?: {
+    total_tokens?: number
+  }
+}
+
+const leadingThinkPattern = /^(?:<think>[\s\S]*?<\/think>\s*)+/
+
+export function parseJsonFromLlmResponse(response: string): unknown {
+  const trimmed = response.trim()
+  let parseError: unknown
+  try {
+    return JSON.parse(trimmed)
+  } catch (error) {
+    parseError = error
+  }
+  const fenced = /```(?:json)?\s*(\{[\s\S]*?\})\s*```/i.exec(trimmed)
+  if (fenced) {
+    try {
+      return JSON.parse(fenced[1])
+    } catch {
+      // Fall through to object extraction
+    }
+  }
+  const objectMatch = /\{[\s\S]*\}/.exec(trimmed)
+  if (objectMatch) {
+    try {
+      return JSON.parse(objectMatch[0])
+    } catch {
+      // Re-throw the original parse error below
+    }
+  }
+  throw parseError
+}
+
+function extractOpenAIMessageContent(chatCompletion: ChatCompletionShape, opts: { allowEmpty: boolean }): string {
+  const choices = chatCompletion.choices ?? []
+  if (choices.length === 0) {
+    throw new Error('Got no choices in the response from OpenAI')
+  }
+  const choice = choices[0]
+  const content = choice.message?.content
+  if (content !== null && content !== undefined && content !== '') {
+    if (content.startsWith('<think>') && content.includes('</think>')) {
+      const stripped = content.replace(leadingThinkPattern, '')
+      if (stripped !== '' || opts.allowEmpty) {
+        return stripped
+      }
+    }
+    return content
+  }
+  const refusal = choice.message?.refusal
+  if (refusal !== null && refusal !== undefined && refusal !== '') {
+    throw new Error(`OpenAI refused the request: ${refusal}`)
+  }
+  if (choice.finish_reason === 'length') {
+    throw new Error(
+      "Got no message content from OpenAI: the model hit the output token limit (INFERENCE_MAX_OUTPUT_TOKENS) before producing an answer. If you're using a reasoning model, consider increasing INFERENCE_MAX_OUTPUT_TOKENS.",
+    )
+  }
+  if (opts.allowEmpty && choice.finish_reason === 'stop') {
+    return ''
+  }
+  throw new Error(`Got no message content from OpenAI (finish_reason: ${String(choice.finish_reason)})`)
+}
+
+async function requestOpenAIEmbeddings(config: OpenAIEmbeddingConfig, inputs: string[]): Promise<EmbeddingResponse> {
+  const defaults = getServerConfig().embedding
+  const body: Record<string, unknown> = {
+    model: config.textModel ?? defaults.textModel,
+    input: inputs,
+    encoding_format: 'float',
+  }
+  const dimensionOverride = config.dimensionOverride ?? defaults.textModelDimensionOverride
+  if (dimensionOverride !== undefined) {
+    body.dimensions = dimensionOverride
+  }
+  const embedResponse = await postOpenAIJson(config, '/embeddings', body)
+  const embeddings = parseEmbeddingResponse(embedResponse)
+  validateEmbeddingDimensions(embeddings, config.dimensions ?? defaults.dimensions)
+  const usage = parseTokenUsage(embedResponse)
+  return { embeddings, ...usage }
+}
+
+function extractWorkersAiText(result: unknown): string {
+  if (typeof result === 'string') {
+    return result
+  }
+  if (result !== null && typeof result === 'object') {
+    if ('response' in result && typeof result.response === 'string') {
+      return result.response
+    }
+    if ('choices' in result && Array.isArray(result.choices)) {
+      return extractOpenAIMessageContent(result as ChatCompletionShape, { allowEmpty: true })
+    }
+  }
+  throw new Error('Got invalid text response from Workers AI')
 }
 
 export class InferenceClientFactory {
-  static build(): InferenceClient | null {
-    if (serverConfig.inference.openAIApiKey !== undefined && serverConfig.inference.openAIApiKey !== '') {
-      return OpenAIInferenceClient.fromConfig()
+  static build(env?: LitekeepEnv): InferenceClient | null {
+    const config = getServerConfig(env)
+    if (config.inference.openAIApiKey !== undefined && config.inference.openAIApiKey !== '') {
+      return OpenAIInferenceClient.fromConfig(config)
     }
-
-    if (serverConfig.inference.ollamaBaseUrl !== undefined && serverConfig.inference.ollamaBaseUrl !== '') {
-      return OllamaInferenceClient.fromConfig()
+    if (env?.AI !== undefined) {
+      return new WorkersAiInferenceClient({
+        ai: env.AI,
+        textModel: config.inference.workersAiTextModel,
+        visionModel: config.inference.workersAiVisionModel,
+        embeddingModel: config.inference.workersAiEmbeddingModel,
+        maxOutputTokens: config.inference.maxOutputTokens,
+      })
     }
     return null
   }
 }
 
 export class EmbeddingClientFactory {
-  static build(): EmbeddingClient | null {
-    if (
-      (serverConfig.embedding.openAIApiKey !== undefined && serverConfig.embedding.openAIApiKey !== '') ||
-      (serverConfig.embedding.openAIBaseUrl !== undefined && serverConfig.embedding.openAIBaseUrl !== '')
-    ) {
-      const apiKey = serverConfig.embedding.openAIApiKey ?? serverConfig.inference.openAIApiKey
+  static build(env?: LitekeepEnv): EmbeddingClient | null {
+    const config = getServerConfig(env)
+    if (config.embedding.hasOpenAiConfig) {
+      const apiKey = config.embedding.openAIApiKey ?? config.inference.openAIApiKey
       if (apiKey === undefined || apiKey === '') {
         logger.error('EMBEDDING_OPENAI_API_KEY or OPENAI_API_KEY must be set when using EMBEDDING_OPENAI_BASE_URL')
         return null
       }
       return new OpenAIEmbeddingClient({
         apiKey,
-        baseURL: serverConfig.embedding.openAIBaseUrl ?? serverConfig.inference.openAIBaseUrl,
-        proxyUrl: serverConfig.inference.openAIProxyUrl,
-        timeoutSec: serverConfig.inference.openAITimeoutSec,
+        baseURL: config.embedding.openAIBaseUrl ?? config.inference.openAIBaseUrl,
+        timeoutSec: config.inference.openAITimeoutSec,
+        textModel: config.embedding.textModel,
+        dimensions: config.embedding.dimensions,
+        dimensionOverride: config.embedding.textModelDimensionOverride,
       })
     }
-
-    return InferenceClientFactory.build()
+    if (env?.AI !== undefined) {
+      return new WorkersAiInferenceClient({
+        ai: env.AI,
+        textModel: config.inference.workersAiTextModel,
+        visionModel: config.inference.workersAiVisionModel,
+        embeddingModel: config.inference.workersAiEmbeddingModel,
+        maxOutputTokens: config.inference.maxOutputTokens,
+      })
+    }
+    return null
   }
 }
 
 export class OpenAIEmbeddingClient implements EmbeddingClient {
-  private openAI: OpenAI
+  private readonly config: OpenAIEmbeddingConfig
 
   constructor(config: OpenAIEmbeddingConfig) {
-    this.openAI = buildOpenAIClient(config)
+    this.config = config
   }
 
   async generateEmbeddingFromText(inputs: string[]): Promise<EmbeddingResponse> {
-    const embedResponse = await this.openAI.embeddings.create({
-      model: serverConfig.embedding.textModel,
-      input: inputs,
-      encoding_format: 'float',
-      ...(serverConfig.embedding.textModelDimensionOverride !== undefined
-        ? {
-            dimensions: serverConfig.embedding.textModelDimensionOverride,
-          }
-        : {}),
-    })
-    const embeddings = parseEmbeddingResponse(embedResponse)
-    validateEmbeddingDimensions(embeddings)
-    const usage = parseEmbeddingUsage(embedResponse)
-    return { embeddings, ...usage }
+    return requestOpenAIEmbeddings(this.config, inputs)
   }
-}
-
-function extractOpenAIMessageContent(
-  chatCompletion: OpenAI.Chat.Completions.ChatCompletion,
-  opts: { allowEmpty: boolean },
-): string {
-  if (chatCompletion.choices.length === 0) {
-    throw new Error(`Got no choices in the response from OpenAI`)
-  }
-  const choice = chatCompletion.choices[0]
-  const content = choice.message.content
-  if (content !== null && content !== undefined && content !== '') {
-    return content
-  }
-  const refusal = choice.message.refusal
-  if (refusal !== null && refusal !== undefined && refusal !== '') {
-    throw new Error(`OpenAI refused the request: ${refusal}`)
-  }
-  if (choice.finish_reason === 'length') {
-    throw new Error(
-      `Got no message content from OpenAI: the model hit the output token limit (INFERENCE_MAX_OUTPUT_TOKENS) before producing an answer. If you're using a reasoning model, consider increasing INFERENCE_MAX_OUTPUT_TOKENS.`,
-    )
-  }
-  if (opts.allowEmpty && choice.finish_reason === 'stop') {
-    return ''
-  }
-  throw new Error(`Got no message content from OpenAI (finish_reason: ${choice.finish_reason})`)
 }
 
 export class OpenAIInferenceClient implements InferenceClient {
-  openAI: OpenAI
-  private config: OpenAIInferenceConfig
+  private readonly config: OpenAIInferenceConfig
 
   constructor(config: OpenAIInferenceConfig) {
     this.config = config
-
-    this.openAI = buildOpenAIClient(config)
   }
 
-  static fromConfig(): OpenAIInferenceClient {
+  static fromConfig(config: Readonly<ServerConfig> = getServerConfig()): OpenAIInferenceClient {
     return new OpenAIInferenceClient({
-      apiKey: serverConfig.inference.openAIApiKey!,
-      baseURL: serverConfig.inference.openAIBaseUrl,
-      proxyUrl: serverConfig.inference.openAIProxyUrl,
-      timeoutSec: serverConfig.inference.openAITimeoutSec,
-      serviceTier: serverConfig.inference.openAIServiceTier,
-      textModel: serverConfig.inference.textModel,
-      imageModel: serverConfig.inference.imageModel,
-      contextLength: serverConfig.inference.contextLength,
-      maxOutputTokens: serverConfig.inference.maxOutputTokens,
-      useMaxCompletionTokens: serverConfig.inference.useMaxCompletionTokens,
-      outputSchema: serverConfig.inference.outputSchema,
-      reasoningEffort: serverConfig.inference.openAIReasoningEffort,
-      imageReasoningEffort: serverConfig.inference.openAIImageReasoningEffort,
+      apiKey: config.inference.openAIApiKey!,
+      baseURL: config.inference.openAIBaseUrl,
+      timeoutSec: config.inference.openAITimeoutSec,
+      serviceTier: config.inference.openAIServiceTier,
+      textModel: config.inference.textModel,
+      imageModel: config.inference.imageModel,
+      embeddingModel: config.embedding.textModel,
+      embeddingDimensions: config.embedding.dimensions,
+      embeddingDimensionOverride: config.embedding.textModelDimensionOverride,
+      contextLength: config.inference.contextLength,
+      maxOutputTokens: config.inference.maxOutputTokens,
+      useMaxCompletionTokens: config.inference.useMaxCompletionTokens,
+      outputSchema: config.inference.outputSchema,
+      reasoningEffort: config.inference.openAIReasoningEffort,
+      imageReasoningEffort: config.inference.openAIImageReasoningEffort,
     })
   }
 
-  async inferFromText(prompt: string, _opts: Partial<InferenceOptions>): Promise<InferenceResponse> {
-    const optsWithDefaults: InferenceOptions = {
-      ...defaultInferenceOptions,
-      ..._opts,
+  async inferFromText(prompt: string, opts: Partial<InferenceOptions>): Promise<InferenceResponse> {
+    const optsWithDefaults: InferenceOptions = { ...defaultInferenceOptions, ...opts }
+    const responseFormat = mapOpenAIResponseFormat(optsWithDefaults.schema, this.config.outputSchema)
+    const hasSystemPrompt = optsWithDefaults.systemPrompt !== undefined && optsWithDefaults.systemPrompt !== ''
+    const hasCacheKey = optsWithDefaults.cacheKey !== undefined && optsWithDefaults.cacheKey !== ''
+    const messages = hasSystemPrompt
+      ? [
+          { role: 'system', content: optsWithDefaults.systemPrompt },
+          { role: 'user', content: prompt },
+        ]
+      : [{ role: 'user', content: prompt }]
+    const body: Record<string, unknown> = {
+      model: this.config.textModel,
+      messages,
+      ...(hasCacheKey ? { prompt_cache_key: optsWithDefaults.cacheKey, user: optsWithDefaults.cacheKey } : {}),
+      ...(this.config.serviceTier ? { service_tier: this.config.serviceTier } : {}),
+      ...(this.config.useMaxCompletionTokens
+        ? { max_completion_tokens: this.config.maxOutputTokens }
+        : { max_tokens: this.config.maxOutputTokens }),
+      ...(responseFormat ? { response_format: responseFormat } : {}),
+      ...(this.config.reasoningEffort !== undefined ? { reasoning_effort: this.config.reasoningEffort } : {}),
     }
-    const chatCompletion = await this.openAI.chat.completions.create(
-      {
-        messages: [{ role: 'user', content: prompt }],
-        model: this.config.textModel,
-        ...(this.config.serviceTier ? { service_tier: this.config.serviceTier } : {}),
-        ...(this.config.useMaxCompletionTokens
-          ? { max_completion_tokens: this.config.maxOutputTokens }
-          : { max_tokens: this.config.maxOutputTokens }),
-        response_format: mapOpenAIResponseFormat(optsWithDefaults.schema, this.config.outputSchema),
-        reasoning_effort: this.config.reasoningEffort,
-      },
-      {
-        signal: optsWithDefaults.abortSignal,
-      },
-    )
-
-    const response = extractOpenAIMessageContent(chatCompletion, {
-      allowEmpty: false,
-    })
-    return { response, totalTokens: chatCompletion.usage?.total_tokens }
+    const headers = hasCacheKey ? { 'x-session-id': optsWithDefaults.cacheKey! } : undefined
+    const chatCompletion = (await postOpenAIJson(
+      this.config,
+      '/chat/completions',
+      body,
+      optsWithDefaults.abortSignal,
+      headers,
+    )) as ChatCompletionShape
+    const response = extractOpenAIMessageContent(chatCompletion, { allowEmpty: false })
+    const usage = parseTokenUsage(chatCompletion)
+    return {
+      response,
+      totalTokens: usage.totalTokens,
+      promptTokens: usage.promptTokens,
+      cachedTokens: usage.cachedTokens,
+    }
   }
 
   async inferFromImage(
     prompt: string,
     contentType: string,
     image: string,
-    _opts: Partial<InferenceOptions>,
+    opts: Partial<InferenceOptions>,
   ): Promise<InferenceResponse> {
-    const optsWithDefaults: InferenceOptions = {
-      ...defaultInferenceOptions,
-      ..._opts,
-    }
-    const chatCompletion = await this.openAI.chat.completions.create(
-      {
-        model: this.config.imageModel,
-        ...(this.config.serviceTier ? { service_tier: this.config.serviceTier } : {}),
-        ...(this.config.useMaxCompletionTokens
-          ? { max_completion_tokens: this.config.maxOutputTokens }
-          : { max_tokens: this.config.maxOutputTokens }),
-        response_format: mapOpenAIResponseFormat(optsWithDefaults.schema, this.config.outputSchema),
-        reasoning_effort: this.config.imageReasoningEffort,
-        messages: [
-          {
-            role: 'user',
-            content: [
-              { type: 'text', text: prompt },
-              {
-                type: 'image_url',
-                image_url: {
-                  url: `data:${contentType};base64,${image}`,
-                  detail: 'low',
-                },
-              },
-            ],
+    const optsWithDefaults: InferenceOptions = { ...defaultInferenceOptions, ...opts }
+    const responseFormat = mapOpenAIResponseFormat(optsWithDefaults.schema, this.config.outputSchema)
+    const hasSystemPrompt = optsWithDefaults.systemPrompt !== undefined && optsWithDefaults.systemPrompt !== ''
+    const hasCacheKey = optsWithDefaults.cacheKey !== undefined && optsWithDefaults.cacheKey !== ''
+    const userMessage = {
+      role: 'user',
+      content: [
+        { type: 'text', text: prompt },
+        {
+          type: 'image_url',
+          image_url: {
+            url: `data:${contentType};base64,${image}`,
+            detail: 'low',
           },
-        ],
-      },
-      {
-        signal: optsWithDefaults.abortSignal,
-      },
-    )
-
-    // Free-form image prompts (e.g. OCR) can legitimately produce an empty
-    // answer when there's nothing to extract, so don't treat that as an error.
-    // Structured requests (e.g. tagging) always expect a JSON payload.
-    const response = extractOpenAIMessageContent(chatCompletion, {
-      allowEmpty: optsWithDefaults.schema === null,
-    })
-    return { response, totalTokens: chatCompletion.usage?.total_tokens }
+        },
+      ],
+    }
+    const messages = hasSystemPrompt
+      ? [{ role: 'system', content: optsWithDefaults.systemPrompt }, userMessage]
+      : [userMessage]
+    const body: Record<string, unknown> = {
+      model: this.config.imageModel,
+      messages,
+      ...(hasCacheKey ? { prompt_cache_key: optsWithDefaults.cacheKey, user: optsWithDefaults.cacheKey } : {}),
+      ...(this.config.serviceTier ? { service_tier: this.config.serviceTier } : {}),
+      ...(this.config.useMaxCompletionTokens
+        ? { max_completion_tokens: this.config.maxOutputTokens }
+        : { max_tokens: this.config.maxOutputTokens }),
+      ...(responseFormat ? { response_format: responseFormat } : {}),
+      ...(this.config.imageReasoningEffort !== undefined ? { reasoning_effort: this.config.imageReasoningEffort } : {}),
+    }
+    const headers = hasCacheKey ? { 'x-session-id': optsWithDefaults.cacheKey! } : undefined
+    const chatCompletion = (await postOpenAIJson(
+      this.config,
+      '/chat/completions',
+      body,
+      optsWithDefaults.abortSignal,
+      headers,
+    )) as ChatCompletionShape
+    // Free-form image prompts (e.g. OCR) can legitimately return empty text
+    const response = extractOpenAIMessageContent(chatCompletion, { allowEmpty: optsWithDefaults.schema === null })
+    const usage = parseTokenUsage(chatCompletion)
+    return {
+      response,
+      totalTokens: usage.totalTokens,
+      promptTokens: usage.promptTokens,
+      cachedTokens: usage.cachedTokens,
+    }
   }
 
   async generateEmbeddingFromText(inputs: string[]): Promise<EmbeddingResponse> {
-    const model = serverConfig.embedding.textModel
-    const embedResponse = await this.openAI.embeddings.create({
-      model,
-      input: inputs,
-      encoding_format: 'float',
-      ...(serverConfig.embedding.textModelDimensionOverride !== undefined
-        ? {
-            dimensions: serverConfig.embedding.textModelDimensionOverride,
-          }
-        : {}),
-    })
-    const embedding2D = parseEmbeddingResponse(embedResponse)
-    validateEmbeddingDimensions(embedding2D)
-    const usage = parseEmbeddingUsage(embedResponse)
-    return { embeddings: embedding2D, ...usage }
-  }
-}
-
-export interface OllamaInferenceConfig {
-  baseUrl: string
-  textModel: string
-  imageModel: string
-  contextLength: number
-  maxOutputTokens: number
-  keepAlive?: string
-  outputSchema: 'structured' | 'json' | 'plain'
-}
-
-export class OllamaInferenceClient implements InferenceClient {
-  ollama: Ollama
-  private config: OllamaInferenceConfig
-
-  constructor(config: OllamaInferenceConfig) {
-    this.config = config
-    this.ollama = new Ollama({
-      host: config.baseUrl,
-      fetch: createCustomFetch(serverConfig.inference.fetchTimeoutSec * 1000),
-    })
-  }
-
-  static fromConfig(): OllamaInferenceClient {
-    return new OllamaInferenceClient({
-      baseUrl: serverConfig.inference.ollamaBaseUrl!,
-      textModel: serverConfig.inference.textModel,
-      imageModel: serverConfig.inference.imageModel,
-      contextLength: serverConfig.inference.contextLength,
-      maxOutputTokens: serverConfig.inference.maxOutputTokens,
-      keepAlive: serverConfig.inference.ollamaKeepAlive,
-      outputSchema: serverConfig.inference.outputSchema,
-    })
-  }
-
-  async runModel(model: string, prompt: string, _opts: InferenceOptions, image?: string) {
-    const optsWithDefaults: InferenceOptions = {
-      ...defaultInferenceOptions,
-      ..._opts,
-    }
-
-    // The request is only cancelled through `onabort` below, which never fires
-    // for a signal that has already aborted (e.g. the job timed out before
-    // getting here), so check it up front.
-    optsWithDefaults.abortSignal?.throwIfAborted()
-
-    let newAbortSignal = undefined
-    if (optsWithDefaults.abortSignal) {
-      newAbortSignal = AbortSignal.any([optsWithDefaults.abortSignal])
-      newAbortSignal.onabort = () => {
-        this.ollama.abort()
-      }
-    }
-    const chatCompletion = await this.ollama.generate({
-      model,
-      format: {
-        // Use Zod 4's native JSON Schema emitter for Ollama structured output.
-        structured: optsWithDefaults.schema ? z.toJSONSchema(optsWithDefaults.schema) : undefined,
-        json: 'json',
-        plain: undefined,
-      }[this.config.outputSchema],
-      stream: true,
-      keep_alive: this.config.keepAlive,
-      options: {
-        num_ctx: this.config.contextLength,
-        num_predict: this.config.maxOutputTokens,
+    return requestOpenAIEmbeddings(
+      {
+        apiKey: this.config.apiKey,
+        baseURL: this.config.baseURL,
+        timeoutSec: this.config.timeoutSec,
+        textModel: this.config.embeddingModel,
+        dimensions: this.config.embeddingDimensions,
+        dimensionOverride: this.config.embeddingDimensionOverride,
       },
-      prompt,
-      images: image !== undefined && image !== '' ? [image] : undefined,
-    })
+      inputs,
+    )
+  }
+}
 
-    let totalTokens = 0
-    let response = ''
-    try {
-      for await (const part of chatCompletion) {
-        response += part.response
-        if (!Number.isNaN(part.eval_count)) {
-          totalTokens += part.eval_count
-        }
-        if (!Number.isNaN(part.prompt_eval_count)) {
-          totalTokens += part.prompt_eval_count
-        }
-      }
-    } catch (e) {
-      if (e instanceof Error && e.name === 'AbortError') {
-        throw e
-      }
-      // There seem to be some bug in ollama where you can get some successful response, but still throw an error.
-      // Using stream + accumulating the response so far is a workaround.
-      // https://github.com/ollama/ollama-js/issues/72
-      totalTokens = Number.NaN
-      logger.warn(
-        `Got an exception from ollama, will still attempt to deserialize the response we got so far: ${String(e)}`,
-      )
-    } finally {
-      if (newAbortSignal) {
-        newAbortSignal.onabort = null
-      }
-    }
+export class WorkersAiInferenceClient implements InferenceClient {
+  private readonly config: WorkersAiInferenceConfig
 
-    return { response, totalTokens }
+  constructor(config: WorkersAiInferenceConfig) {
+    this.config = config
   }
 
-  async inferFromText(prompt: string, _opts: Partial<InferenceOptions>): Promise<InferenceResponse> {
-    const optsWithDefaults: InferenceOptions = {
-      ...defaultInferenceOptions,
-      ..._opts,
+  async inferFromText(prompt: string, opts: Partial<InferenceOptions>): Promise<InferenceResponse> {
+    const optsWithDefaults: InferenceOptions = { ...defaultInferenceOptions, ...opts }
+    optsWithDefaults.abortSignal?.throwIfAborted()
+    const hasSystemPrompt = optsWithDefaults.systemPrompt !== undefined && optsWithDefaults.systemPrompt !== ''
+    const messages = hasSystemPrompt
+      ? [
+          { role: 'system', content: optsWithDefaults.systemPrompt },
+          { role: 'user', content: prompt },
+        ]
+      : [{ role: 'user', content: prompt }]
+    const inputs: Record<string, unknown> = {
+      messages,
+      max_tokens: this.config.maxOutputTokens,
     }
-    return this.runModel(this.config.textModel, prompt, optsWithDefaults, undefined)
+    if (optsWithDefaults.schema !== null) {
+      inputs.response_format = {
+        type: 'json_schema',
+        json_schema: z.toJSONSchema(optsWithDefaults.schema),
+      }
+    }
+    const result = await this.config.ai.run(this.config.textModel, inputs)
+    const usage = parseTokenUsage(result)
+    return {
+      response: extractWorkersAiText(result),
+      totalTokens: usage.totalTokens,
+      promptTokens: usage.promptTokens,
+      cachedTokens: usage.cachedTokens,
+    }
   }
 
   async inferFromImage(
     prompt: string,
-    _contentType: string,
+    contentType: string,
     image: string,
-    _opts: Partial<InferenceOptions>,
+    opts: Partial<InferenceOptions>,
   ): Promise<InferenceResponse> {
-    const optsWithDefaults: InferenceOptions = {
-      ...defaultInferenceOptions,
-      ..._opts,
+    const optsWithDefaults: InferenceOptions = { ...defaultInferenceOptions, ...opts }
+    optsWithDefaults.abortSignal?.throwIfAborted()
+    const hasSystemPrompt = optsWithDefaults.systemPrompt !== undefined && optsWithDefaults.systemPrompt !== ''
+    const userMessage = {
+      role: 'user',
+      content: [
+        { type: 'text', text: prompt },
+        {
+          type: 'image_url',
+          image_url: {
+            url: `data:${contentType};base64,${image}`,
+          },
+        },
+      ],
     }
-    return this.runModel(this.config.imageModel, prompt, optsWithDefaults, image)
+    const result = await this.config.ai.run(this.config.visionModel, {
+      messages: hasSystemPrompt
+        ? [{ role: 'system', content: optsWithDefaults.systemPrompt }, userMessage]
+        : [userMessage],
+      max_tokens: this.config.maxOutputTokens,
+    })
+    const usage = parseTokenUsage(result)
+    return {
+      response: extractWorkersAiText(result),
+      totalTokens: usage.totalTokens,
+      promptTokens: usage.promptTokens,
+      cachedTokens: usage.cachedTokens,
+    }
   }
 
   async generateEmbeddingFromText(inputs: string[]): Promise<EmbeddingResponse> {
-    const embedding = await this.ollama.embed({
-      model: serverConfig.embedding.textModel,
-      input: inputs,
-      // Truncate the input to fit into the model's max token limit,
-      // in the future we want to add a way to split the input into multiple parts.
-      truncate: true,
-    })
-    validateEmbeddingDimensions(embedding.embeddings)
-    const usage = parseEmbeddingUsage(embedding)
-    return { embeddings: embedding.embeddings, ...usage }
+    const result = await this.config.ai.run(this.config.embeddingModel, { text: inputs })
+    const embeddings = parseEmbeddingResponse(result)
+    const usage = parseTokenUsage(result)
+    return { embeddings, ...usage }
   }
 }

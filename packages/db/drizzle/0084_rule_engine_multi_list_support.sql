@@ -12,10 +12,10 @@ AND (
     END = ''
 );
 --> statement-breakpoint
-PRAGMA foreign_keys=OFF;
---> statement-breakpoint
-CREATE TEMPORARY TABLE `_backup_ruleEngineActions` AS 
+CREATE TABLE `_backup_ruleEngineActions` AS 
 SELECT * FROM `ruleEngineActions`;
+--> statement-breakpoint
+DELETE FROM `ruleEngineActions`;
 --> statement-breakpoint
 CREATE TABLE `__new_ruleEngineRules` (
 	`id` text PRIMARY KEY NOT NULL,
@@ -46,10 +46,8 @@ CASE
   END, "condition", "userId", "tagId" FROM `ruleEngineRules`;--> statement-breakpoint
 DROP TABLE `ruleEngineRules`;--> statement-breakpoint
 ALTER TABLE `__new_ruleEngineRules` RENAME TO `ruleEngineRules`;--> statement-breakpoint
-DELETE FROM `ruleEngineActions`;--> statement-breakpoint
 INSERT INTO `ruleEngineActions` SELECT * FROM `_backup_ruleEngineActions`;
 --> statement-breakpoint
 DROP TABLE `_backup_ruleEngineActions`;
 --> statement-breakpoint
-PRAGMA foreign_keys=ON;--> statement-breakpoint
 CREATE INDEX `ruleEngine_userId_idx` ON `ruleEngineRules` (`userId`);

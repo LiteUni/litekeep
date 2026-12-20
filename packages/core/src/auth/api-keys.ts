@@ -1,29 +1,29 @@
 import type { DB } from '@liteuni/litekeep-db'
+import type { LitekeepEnv } from '@liteuni/litekeep-shared/config'
 import type { ZApiKeyScope } from '@liteuni/litekeep-shared/schemas/api-keys'
-import { Buffer } from 'node:buffer'
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { apiKeys } from '@liteuni/litekeep-db/schema'
-import serverConfig from '@liteuni/litekeep-shared/config'
+import { getServerConfig } from '@liteuni/litekeep-shared/config'
 import { getReadOnlyModeError } from '@liteuni/litekeep-shared/read-only-mode'
 import { API_KEY_FULL_ACCESS_SCOPE } from '@liteuni/litekeep-shared/schemas/api-keys'
 import bcrypt from 'bcryptjs'
 import { and, eq } from 'drizzle-orm'
 import { unauthorized } from '../errors/app-error'
+import { base64ToBytes, constantTimeEqual, randomHex, sha256Base64, sha256Bytes } from './crypto'
 
 const apiKeyPrefixV1 = 'ak1'
 const apiKeyPrefixV2 = 'ak2'
 
-function generateApiKeySecret() {
-  const secret = randomBytes(16).toString('hex')
+async function generateApiKeySecret() {
+  const secret = randomHex(16)
   return {
-    keyId: randomBytes(10).toString('hex'),
+    keyId: randomHex(10),
     secret,
-    secretHash: createHash('sha256').update(secret).digest('base64'),
+    secretHash: await sha256Base64(secret),
   }
 }
 
 export async function regenerateApiKey(id: string, userId: string, database: DB): Promise<string> {
-  const { keyId, secret, secretHash } = generateApiKeySecret()
+  const { keyId, secret, secretHash } = await generateApiKeySecret()
   const plain = `${apiKeyPrefixV2}_${keyId}_${secret}`
 
   const res = await database
@@ -42,7 +42,7 @@ export async function regenerateApiKey(id: string, userId: string, database: DB)
 }
 
 export async function generateApiKey(name: string, userId: string, database: DB, scopes: ZApiKeyScope[]) {
-  const { keyId, secret, secretHash } = generateApiKeySecret()
+  const { keyId, secret, secretHash } = await generateApiKeySecret()
   const plain = `${apiKeyPrefixV2}_${keyId}_${secret}`
 
   const [key] = await database
@@ -80,7 +80,7 @@ function parseApiKey(key: string) {
   }
 }
 
-export async function authenticateApiKey(key: string, database: DB) {
+export async function authenticateApiKey(key: string, database: DB, env?: LitekeepEnv) {
   const { version, keyId, keySecret } = parseApiKey(key)
   const apiKey = await database.query.apiKeys.findFirst({
     where: (k, { eq: eqOp }) => eqOp(k.keyId, keyId),
@@ -97,9 +97,14 @@ export async function authenticateApiKey(key: string, database: DB) {
   if (version === 1) {
     validation = await bcrypt.compare(keySecret, apiKey.keyHash)
   } else {
-    const candidateHash = createHash('sha256').update(keySecret).digest()
-    const expectedHash = Buffer.from(apiKey.keyHash, 'base64')
-    validation = candidateHash.length === expectedHash.length && timingSafeEqual(candidateHash, expectedHash)
+    const candidateHash = await sha256Bytes(keySecret)
+    let expectedHash: Uint8Array
+    try {
+      expectedHash = base64ToBytes(apiKey.keyHash)
+    } catch {
+      throw unauthorized('Invalid API Key')
+    }
+    validation = constantTimeEqual(candidateHash, expectedHash)
   }
 
   if (!validation) {
@@ -108,14 +113,15 @@ export async function authenticateApiKey(key: string, database: DB) {
 
   // Throttle lastUsedAt writes to at most once every 10 minutes
   const tenMinutesAgo = new Date(Date.now() - 10 * 60 * 1000)
-  if (getReadOnlyModeError(serverConfig) === null && (!apiKey.lastUsedAt || apiKey.lastUsedAt < tenMinutesAgo)) {
-    database
-      .update(apiKeys)
-      .set({ lastUsedAt: new Date() })
-      .where(eq(apiKeys.id, apiKey.id))
-      .catch(err => {
-        console.error('Failed to update API key lastUsedAt:', err)
-      })
+  if (
+    getReadOnlyModeError(getServerConfig(env)) === null &&
+    (!apiKey.lastUsedAt || apiKey.lastUsedAt < tenMinutesAgo)
+  ) {
+    try {
+      await database.update(apiKeys).set({ lastUsedAt: new Date() }).where(eq(apiKeys.id, apiKey.id))
+    } catch (err) {
+      console.error('Failed to update API key lastUsedAt:', err)
+    }
   }
 
   return {

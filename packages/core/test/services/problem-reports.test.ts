@@ -1,55 +1,42 @@
 import type { CustomTestContext } from '../test-utils'
-import serverConfig from '@liteuni/litekeep-shared/config'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { buildProblemReportEmail, sendProblemReportEmail } from '../../src/email/email'
 import { problemReportsService } from '../../src/services/index'
-import { buildTestContext, createTestUser, defaultBeforeEach } from '../test-utils'
-
-vi.mock('@liteuni/litekeep-shared/config', async original => {
-  const mod = await original<typeof import('@liteuni/litekeep-shared/config')>()
-  return {
-    ...mod,
-    default: {
-      ...mod.default,
-      email: {
-        smtp: {
-          host: 'test-smtp.example.com',
-          port: 587,
-          secure: false,
-          from: 'litekeep@example.com',
-        },
-      },
-      problemReports: {
-        enabled: true,
-        email: 'support@example.com',
-      },
-    },
-  }
-})
+import { buildTestContext, createTestEnv, createTestUser, defaultBeforeEach } from '../test-utils'
 
 vi.mock('../../src/email/email', async original => {
   const mod = await original<typeof import('../../src/email/email')>()
   return {
     ...mod,
-    sendProblemReportEmail: vi.fn().mockResolvedValue(undefined),
+    sendProblemReportEmail: vi.fn().mockResolvedValue(true),
   }
 })
+
+const emailEnv = {
+  EMAIL_FROM: 'litekeep@example.com',
+  RESEND_API_KEY: 're_test_key',
+  PROBLEM_REPORTS_EMAIL: 'support@example.com',
+}
 
 beforeEach<CustomTestContext>(defaultBeforeEach(false))
 
 describe('problem Reports Service', () => {
   beforeEach(() => {
     vi.mocked(sendProblemReportEmail).mockClear()
-    ;(serverConfig.problemReports as { enabled: boolean; email?: string }).enabled = true
   })
 
   it<CustomTestContext>('sends a report with server and client diagnostics', async ({ db }) => {
-    const user = await createTestUser(db, {
-      name: 'Reporter',
-      email: 'reporter@test.com',
-      password: 'pass1234',
-    })
-    const ctx = buildTestContext(db, user, { type: 'session' })
+    const env = createTestEnv(emailEnv)
+    const user = await createTestUser(
+      db,
+      {
+        name: 'Reporter',
+        email: 'reporter@test.com',
+        password: 'pass1234',
+      },
+      env,
+    )
+    const ctx = buildTestContext(db, user, { type: 'session' }, null, env)
 
     const res = await problemReportsService.submit(ctx, {
       category: 'bug',
@@ -78,13 +65,17 @@ describe('problem Reports Service', () => {
   })
 
   it<CustomTestContext>('rejects when problem reports are disabled', async ({ db }) => {
-    ;(serverConfig.problemReports as { enabled: boolean; email?: string }).enabled = false
-    const user = await createTestUser(db, {
-      name: 'Reporter',
-      email: 'reporter@test.com',
-      password: 'pass1234',
-    })
-    const ctx = buildTestContext(db, user, { type: 'session' })
+    const env = createTestEnv({ EMAIL_FROM: 'litekeep@example.com', RESEND_API_KEY: 're_test_key' })
+    const user = await createTestUser(
+      db,
+      {
+        name: 'Reporter',
+        email: 'reporter@test.com',
+        password: 'pass1234',
+      },
+      env,
+    )
+    const ctx = buildTestContext(db, user, { type: 'session' }, null, env)
 
     await expect(
       problemReportsService.submit(ctx, {
@@ -96,16 +87,27 @@ describe('problem Reports Service', () => {
   })
 
   it<CustomTestContext>('accepts API keys regardless of their scopes', async ({ db }) => {
-    const user = await createTestUser(db, {
-      name: 'Reporter',
-      email: 'reporter@test.com',
-      password: 'pass1234',
-    })
-    const ctx = buildTestContext(db, user, {
-      type: 'apiKey',
-      keyId: 'key',
-      scopes: ['bookmarks:read'],
-    })
+    const env = createTestEnv(emailEnv)
+    const user = await createTestUser(
+      db,
+      {
+        name: 'Reporter',
+        email: 'reporter@test.com',
+        password: 'pass1234',
+      },
+      env,
+    )
+    const ctx = buildTestContext(
+      db,
+      user,
+      {
+        type: 'apiKey',
+        keyId: 'key',
+        scopes: ['bookmarks:read'],
+      },
+      null,
+      env,
+    )
 
     const res = await problemReportsService.submit(ctx, {
       category: 'bug',
@@ -117,12 +119,17 @@ describe('problem Reports Service', () => {
   })
 
   it<CustomTestContext>('rejects too short descriptions', async ({ db }) => {
-    const user = await createTestUser(db, {
-      name: 'Reporter',
-      email: 'reporter@test.com',
-      password: 'pass1234',
-    })
-    const ctx = buildTestContext(db, user, { type: 'session' })
+    const env = createTestEnv(emailEnv)
+    const user = await createTestUser(
+      db,
+      {
+        name: 'Reporter',
+        email: 'reporter@test.com',
+        password: 'pass1234',
+      },
+      env,
+    )
+    const ctx = buildTestContext(db, user, { type: 'session' }, null, env)
 
     await expect(
       problemReportsService.submit(ctx, {

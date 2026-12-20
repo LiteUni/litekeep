@@ -9,17 +9,15 @@ export {
   createAssetReadStream,
   deleteAsset,
   deleteUserAssets,
-  getAllAssets,
   getAssetSize,
-  getPresignedAssetUrl,
+  listAllAssets,
   newAssetId,
   readAsset,
   readAssetMetadata,
   saveAsset,
-  saveAssetFromFile,
   silentDeleteAsset,
 } from './asset-db'
-export type { AssetInfo, AssetMetadata, AssetMimeType, AssetStore, PresignedAssetRequest } from './asset-db'
+export type { AssetInfo, AssetMetadata, AssetMimeType } from './asset-db'
 export {
   humanFriendlyNameForAssertType,
   isAllowedToAttachAsset,
@@ -28,6 +26,5 @@ export {
   mapSchemaAssetTypeToDB,
 } from './attachments'
 export { optimizeBannerImage } from './banner-images'
-export { loadAllPlugins } from './plugins'
 export { QuotaApproved, QuotaService, StorageQuotaError } from './quota'
 export type { BookmarkQuotaCheckResult } from './quota'

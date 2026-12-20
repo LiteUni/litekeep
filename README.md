@@ -1,33 +1,35 @@
 # LiteKeep
 
-LiteKeep is a self-hostable read-it-later bookmarking app for saving links, notes, images, and PDFs with full-text search, highlights, lists, RSS feeds, rules, and optional AI tagging and summarization.
+A karakeep fork, focusing on serverless. LiteKeep is a read-it-later bookmarking app for links, notes, images, and PDFs with full-text search, highlights, lists, RSS feeds, rules, and optional AI tagging and summarization, running on the Cloudflare Workers Free plan (`< 3 MiB` gzip) with D1, R2, Queues, Browser Run, Vectorize, and Workers AI.
 
 ## Usage
 
-### Docker Compose
+### Deploy to Cloudflare Workers
 
-Copy [docker/.env.sample](docker/.env.sample) to `docker/.env`, fill in `MEILI_MASTER_KEY` and `BETTER_AUTH_SECRET`, and start the stack:
+Create the required D1 database, R2 bucket, Queue, and optional Vectorize index (`768` dimensions for Workers AI's default `@cf/baai/bge-base-en-v1.5`), update [apps/worker/wrangler.jsonc](apps/worker/wrangler.jsonc), set `BETTER_AUTH_SECRET`, and deploy:
 
 ```sh
-cd docker
-docker compose up -d
+devenv shell -- pnpm --filter @liteuni/litekeep-worker exec wrangler vectorize create litekeep-vectors --dimensions=768 --metric=cosine
+devenv shell -- pnpm --filter @liteuni/litekeep-web run build
+devenv shell -- pnpm --filter @liteuni/litekeep-worker exec wrangler d1 migrations apply litekeep-db --remote
+devenv shell -- pnpm --filter @liteuni/litekeep-worker exec wrangler deploy
 ```
 
-The web UI and API are then available on `http://localhost:3000`.
+Auth uses Web Crypto PBKDF2-SHA256, and Browser Run uses a native CDP client over `env.BROWSER`.
+
+### Local Development
+
+With [devenv](https://devenv.sh/) installed, build the web UI, apply local D1 migrations, start `wrangler dev`, and seed sample accounts in one command:
+
+```sh
+devenv shell -- pnpm dev:worktree
+```
 
 ### CLI, MCP, and SDK
 
 - `@liteuni/litekeep-cli` (`litekeep`) for terminal bookmark management
 - `@liteuni/litekeep-mcp` (`litekeep-mcp`) for MCP-compatible AI assistants
 - `@liteuni/litekeep-sdk` for TypeScript API integration
-
-### Local Development
-
-With [devenv](https://devenv.sh/) installed, start the local server, web UI, workers, and seeded data directory in one command:
-
-```sh
-devenv shell -- pnpm dev:worktree
-```
 
 ## Credits
 

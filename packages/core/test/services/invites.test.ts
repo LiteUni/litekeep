@@ -4,33 +4,13 @@ import { eq } from 'drizzle-orm'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { sendInviteEmail } from '../../src/email/email'
 import { invitesService } from '../../src/services/index'
-import { buildTestContext, createTestUser, defaultBeforeEach } from '../test-utils'
-
-vi.mock('@liteuni/litekeep-shared/config', async original => {
-  const mod = await original<typeof import('@liteuni/litekeep-shared/config')>()
-  return {
-    ...mod,
-    default: {
-      ...mod.default,
-      email: {
-        smtp: {
-          host: 'test-smtp.example.com',
-          port: 587,
-          secure: false,
-          user: 'test@example.com',
-          password: 'test-password',
-          from: 'test@example.com',
-        },
-      },
-    },
-  }
-})
+import { buildTestContext, createTestEnv, createTestUser, defaultBeforeEach } from '../test-utils'
 
 vi.mock('../../src/email/email', async original => {
   const mod = await original<typeof import('../../src/email/email')>()
   return {
     ...mod,
-    sendInviteEmail: vi.fn().mockResolvedValue(undefined),
+    sendInviteEmail: vi.fn().mockResolvedValue(true),
   }
 })
 
@@ -499,15 +479,23 @@ describe('invites Service', () => {
 
   it<CustomTestContext>('email sending is called during invite creation', async ({ db }) => {
     vi.mocked(sendInviteEmail).mockClear()
-
-    const admin = await createTestUser(db, {
-      name: 'Admin User',
-      email: 'admin@test.com',
-      password: 'pass1234',
-      role: 'admin',
+    const env = createTestEnv({
+      EMAIL_FROM: 'test@example.com',
+      RESEND_API_KEY: 're_test_key',
     })
 
-    const adminCtx = buildTestContext(db, admin)
+    const admin = await createTestUser(
+      db,
+      {
+        name: 'Admin User',
+        email: 'admin@test.com',
+        password: 'pass1234',
+        role: 'admin',
+      },
+      env,
+    )
+
+    const adminCtx = buildTestContext(db, admin, { type: 'internal' }, null, env)
 
     await invitesService.create(adminCtx, {
       email: 'newuser@test.com',

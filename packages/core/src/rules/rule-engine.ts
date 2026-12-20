@@ -1,5 +1,6 @@
 import type { AuthedContext } from '../context/context'
 import type { DB } from '@liteuni/litekeep-db'
+import type { LitekeepEnv } from '@liteuni/litekeep-shared/config'
 import type { EnqueueOptions } from '@liteuni/litekeep-shared/queueing'
 import type {
   RuleEngineAction,
@@ -7,8 +8,6 @@ import type {
   RuleEngineEvent,
   RuleEngineRule,
 } from '@liteuni/litekeep-shared/schemas/rules'
-import { isDeepStrictEqual } from 'node:util'
-import { db as globalDb } from '@liteuni/litekeep-db'
 import { bookmarks, ruleEngineRulesTable, tagsOnBookmarks } from '@liteuni/litekeep-db/schema'
 import { BookmarkTypes } from '@liteuni/litekeep-shared/schemas/bookmarks'
 import { zRuleEngineRuleEventSchema } from '@liteuni/litekeep-shared/schemas/rules'
@@ -16,6 +15,29 @@ import { and, eq } from 'drizzle-orm'
 import { buildCrawlIdempotencyKey, LowPriorityCrawlerQueue, queuePriority, RuleEngineQueue } from '../queues/queues'
 import { List } from '../services/lists'
 import { RuleEngineRuleModel } from '../services/rules'
+
+function deepEqual(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) {
+    return true
+  }
+  if (typeof a !== 'object' || a === null || typeof b !== 'object' || b === null) {
+    return false
+  }
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) {
+      return false
+    }
+    return a.every((value, index) => deepEqual(value, b[index]))
+  }
+  const aObj = a as Record<string, unknown>
+  const bObj = b as Record<string, unknown>
+  const aKeys = Object.keys(aObj)
+  const bKeys = Object.keys(bObj)
+  if (aKeys.length !== bKeys.length) {
+    return false
+  }
+  return aKeys.every(key => Object.hasOwn(bObj, key) && deepEqual(aObj[key], bObj[key]))
+}
 
 async function fetchBookmark(db: DB, bookmarkId: string) {
   return db.query.bookmarks.findFirst({
@@ -80,10 +102,10 @@ export class RuleEngine {
     ) {
       return ruleEvent.listIds.includes(event.listId)
     }
-    return isDeepStrictEqual(ruleEvent, event)
+    return deepEqual(ruleEvent, event)
   }
 
-  static async matchesAnyRule(userId: string, events: RuleEngineEvent[], db: DB = globalDb): Promise<boolean> {
+  static async matchesAnyRule(userId: string, events: RuleEngineEvent[], db: DB): Promise<boolean> {
     if (events.length === 0) {
       return false
     }
@@ -113,14 +135,15 @@ export class RuleEngine {
     userId: string,
     bookmarkId: string,
     events: RuleEngineEvent[],
+    db: DB,
+    env: LitekeepEnv,
     opts?: EnqueueOptions,
-    db: DB = globalDb,
   ): Promise<void> {
     if (!(await RuleEngine.matchesAnyRule(userId, events, db))) {
       return
     }
 
-    await RuleEngineQueue.enqueue({ bookmarkId, events }, opts)
+    await RuleEngineQueue.enqueue(env, { bookmarkId, events }, opts)
   }
 
   static async forBookmark(ctx: AuthedContext, bookmarkId: string): Promise<RuleEngine | null> {
@@ -235,7 +258,7 @@ export class RuleEngine {
           archiveFullPage: true,
           offlineCopiesOnly: true,
         }
-        await LowPriorityCrawlerQueue.enqueue(payload, {
+        await LowPriorityCrawlerQueue.enqueue(this.ctx.env, payload, {
           groupId: this.bookmark.userId,
           priority: queuePriority.low,
           idempotencyKey: buildCrawlIdempotencyKey(payload),

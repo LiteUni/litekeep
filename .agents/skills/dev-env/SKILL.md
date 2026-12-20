@@ -1,11 +1,11 @@
 ---
 name: dev-env
-description: Run the LiteKeep dev environment (workers, server, and web) inside a git worktree and log in as a seeded user. Use when asked to start/run the app, verify a change in the browser, take a screenshot of the web UI, or when the dev server fails to boot.
+description: Run the LiteKeep Cloudflare Workers dev environment (wrangler dev, local D1/R2/Queues, built web UI) inside a git worktree and log in as a seeded user. Use when asked to start/run the app, verify a change in the browser, take a screenshot of the web UI, or when wrangler dev fails to boot.
 ---
 
 # Running the LiteKeep dev env in a worktree
 
-Many worktrees can run concurrently on the same machine. `devenv shell -- pnpm dev:worktree` (`scripts/dev-worktree.sh`) picks conflict-free ports and isolates state per worktree.
+Many worktrees can run concurrently on the same machine. `devenv shell -- pnpm dev:worktree` (`scripts/dev-worktree.sh`) picks a conflict-free port and isolates local Wrangler state per worktree.
 
 ## 1. Start it
 
@@ -24,51 +24,47 @@ for i in $(seq 1 60); do grep -qE "is ready|exited|didn't become" $TMPDIR/liteke
 
 What `scripts/dev-worktree.sh` does:
 
-1. Sets up missing pieces: runs `pnpm install` if needed, generates a random `BETTER_AUTH_SECRET` and absolute `DATA_DIR` in `.env`, symlinks `.env` into `apps/server`, `apps/web`, `apps/workers`, and `packages/db`, and extracts the latest seed snapshot into `data/`.
-2. Runs main DB (`packages/db/migrate.ts`) and queue DB (`apps/workers/scripts/migrateQueue.ts`) migrations.
-3. Picks a free web port in `3100-3199` (`WEB_PORT` / `PORT`) and backend port in `4100-4199` (`BACKEND_PORT`), exporting `PUBLIC_URL="http://$DEV_HOST:$WEB_PORT"`.
-4. Starts `apps/workers`, `apps/server`, and Vite (`apps/web`, proxying `/api` and `/.well-known` to `BACKEND_PORT`), waiting until `/api/health` and `/` both return 200.
-5. Prints the URL, seeded accounts, and log paths (`$TMPDIR/litekeep-dev-<worktree>/{server,web,workers}.log`).
+1. Runs `pnpm install` if needed, generates `BETTER_AUTH_SECRET` in `apps/worker/.dev.vars`, and builds `apps/web` (`apps/web/dist`) so the Worker's `ASSETS` binding serves the SPA.
+2. Applies local D1 migrations (`packages/db/drizzle`, including `bookmarks_fts`) via `wrangler d1 migrations apply litekeep-db --local --persist-to "$TMPDIR/litekeep-state-<worktree>"`.
+3. Picks the first free port in `8787-8886` (`PORT`) on `127.0.0.1` (`DEV_HOST`) and boots `wrangler dev --local --test-scheduled` (log: `$TMPDIR/litekeep-dev-<worktree>.log`), waiting until `/api/health` returns 200.
+4. Seeds sample accounts and data via `tools/seed` (`pnpm --filter @liteuni/litekeep-seed run start`) when `$TMPDIR/litekeep-state-<worktree>/.seeded` does not yet exist.
 
-Overrides: `WEB_PORT=3105` (or `PORT=3105`), `BACKEND_PORT=4105`, `DEV_HOST=<host>`. `pnpm dev:worktree setup` runs setup and migrations only.
+Overrides: `PORT=8790`, `DEV_HOST=<host>`. `pnpm dev:worktree setup` installs deps (if missing), ensures `apps/worker/.dev.vars`, builds `apps/web`, and applies local D1 migrations only.
 
-Web changes hot-reload through Vite; server and worker changes require restarting the script.
+Stop the background task cleanly so its `EXIT` trap terminates `wrangler dev`. Never kill processes owned by other worktrees; inspect ownership with `lsof -a -p <pid> -d cwd`.
 
-## 2. Stop it
+## 2. Log in
 
-Stop the background task cleanly so its `EXIT` trap terminates `server`, `web`, and `workers`. Never kill processes owned by other worktrees; inspect ownership with `lsof -a -p <pid> -d cwd`.
-
-## 3. Log in
-
-Seed users (password: `test1234`):
+Seed users created by `tools/seed` (password: `test1234`):
 
 | Email | Role | Data |
 | --- | --- | --- |
-| `test1@example.com` | admin | 24 bookmarks (links, notes, an image, a PDF), highlights, rules, prompts, a feed, a webhook; shares "Reading Queue" |
-| `test2@example.com` | user | 7 bookmarks (including an import session), editor on test1's "Reading Queue" |
+| `test1@example.com` | admin | 14 bookmarks (10 links, 2 notes with highlights, 1 image, 1 PDF), 4 tags, 4 lists, rules, prompts, a disabled feed, a webhook; shares "Reading Queue" |
+| `test2@example.com` | user | 7 bookmarks (4 links, 1 note, 2 imported notes), editor on test1's "Reading Queue" |
 | `test3@example.com` | user | empty, with a pending invite to "Reading Queue" |
 
 Login flow:
 
-1. Navigate to `http://localhost:$WEB_PORT/signin`.
+1. Navigate to `http://127.0.0.1:$PORT/signin` (using the exact host printed by the script).
 2. Enter email into `input[type='email']` and password into `input[type='password']`, then submit.
 3. Wait for navigation to `/dashboard/bookmarks` and seeded bookmarks to appear.
 
-Browser notes:
+Cookies are shared across ports on the same host, so another worktree's cookie will be rejected by this worktree's `BETTER_AUTH_SECRET` until you sign in again.
 
-- Always open the exact host in `PUBLIC_URL` (`localhost` by default, or pass `DEV_HOST=<host>` when using a LAN IP or `127.0.0.1`).
-- Cookies are shared across ports on the same host, so another worktree's cookie will be rejected by this worktree's random `BETTER_AUTH_SECRET` until you sign in again.
+## 3. Optional bindings and env vars
 
-## 4. Optional services not started by default
+- **D1 FTS5 & Queues & R2**: work locally out of the box inside `wrangler dev --local`.
+- **Browser Run (`BROWSER`)**: skipped cleanly with HTTP fetch fallback when unbound or remote browsing is unavailable locally.
+- **Inference (`AI` / `OPENAI_API_KEY`)**: set `OPENAI_API_KEY` (and optional `OPENAI_BASE_URL`) for OpenAI-compatible inference, or bind Workers AI (`AI`).
+- **Vectorize (`VECTORIZE`)**: optional semantic/hybrid search binding.
+- **Video downloader**: set `VIDEO_DOWNLOADER_URL` (and optional `VIDEO_DOWNLOADER_TOKEN`) to enable video downloads.
+- **Email (`EMAIL` / `RESEND_API_KEY`)**: optional transactional email delivery.
 
-- **Meilisearch**: start externally and set `MEILI_ADDR` if full-text or vector search testing is needed.
-- **Chrome**: workers run without `BROWSER_WEB_URL` unless set in `.env`.
-- **Inference**: set `OPENAI_API_KEY` or `OLLAMA_BASE_URL` in `.env` if testing AI tagging/summarization.
+## 4. Troubleshooting and running pieces by hand
 
-## 5. Troubleshooting and running pieces by hand
-
-- **Use `devenv shell --` for Node/pnpm commands** and `node --import tsx` instead of bare `tsx` CLI when running scripts directly.
-- **Stray `packages/db/db.db`**: happens when migrations run with empty `DATA_DIR`. Ensure scripts load `dotenv/config` before importing `@liteuni/litekeep-shared/config`, delete the stray file, and re-run migrations.
-- **Queue errors**: run `pnpm db:migrate:queue` (or `cd apps/workers && node --import tsx scripts/migrateQueue.ts`).
-- **Reset seed data**: stop the script and run `cd tools/seed-snapshot && node --import tsx src/apply.ts --force`.
+- **Use `devenv shell --` for Node/pnpm/wrangler commands** and `pnpm --filter @liteuni/litekeep-seed run start` (not bare `tsx` CLI) when running the seeder directly.
+- **Web UI changes**: rebuild `apps/web` (`devenv shell -- pnpm --filter @liteuni/litekeep-web run build`) so `apps/web/dist` served by the Worker's `ASSETS` binding updates.
+- **Manual local migrations**: `devenv shell -- pnpm --filter @liteuni/litekeep-worker exec wrangler d1 migrations apply litekeep-db --local`.
+- **Manual seeding**: start `wrangler dev` and run `LITEKEEP_URL=http://127.0.0.1:<port> devenv shell -- pnpm --filter @liteuni/litekeep-seed run start`.
+- **Reset local state**: stop `wrangler dev`, remove `$TMPDIR/litekeep-state-<worktree>` (or your `--persist-to` / `.wrangler/state` directory), re-apply migrations, and re-run `tools/seed`.
 - **Separate `$TMPDIR` logs per worktree**: include the worktree name in output paths and redirect with `>|` when `noclobber` is set.

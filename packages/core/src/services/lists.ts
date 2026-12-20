@@ -1,10 +1,9 @@
 import type { AuthedContext, RequestContext } from '../context/context'
-import type { LitekeepDBTransaction } from '@liteuni/litekeep-db'
+import type { DB } from '@liteuni/litekeep-db'
 import type { ZSortOrder } from '@liteuni/litekeep-shared/schemas/bookmarks'
 import type { ZBookmarkList, ZMergeList } from '@liteuni/litekeep-shared/schemas/lists'
 import type { ZCursor } from '@liteuni/litekeep-shared/schemas/pagination'
 import type { SQL } from 'drizzle-orm'
-import { randomBytes } from 'node:crypto'
 import { isUniqueConstraintError, sqlFalse } from '@liteuni/litekeep-db'
 import {
   bookmarkAssets,
@@ -30,6 +29,7 @@ import { switchCase } from '@liteuni/litekeep-shared/utils/switch'
 import { and, count, desc, eq, inArray, or, sql } from 'drizzle-orm'
 import invariant from 'tiny-invariant'
 import { z } from 'zod'
+import { randomHex } from '../auth/crypto'
 import { assertApiKeyScope } from '../auth/scopes'
 import { buildImpersonatingAuthedContext } from '../context/impersonate'
 import { badRequest, forbidden, internalError, notFound } from '../errors/app-error'
@@ -215,7 +215,7 @@ export abstract class List {
     },
   ) {
     const listdb = await List.getPublicList(ctx, listId, token)
-    const authedCtx = await buildImpersonatingAuthedContext(listdb.userId, ctx.db)
+    const authedCtx = await buildImpersonatingAuthedContext(listdb.userId, ctx.db, ctx.env)
     const listObj = List.fromData(
       authedCtx,
       {
@@ -245,17 +245,16 @@ export abstract class List {
         ownerName: listdb.user.name,
         numItems,
       },
-      bookmarks: bookmarksResult.bookmarks.map(b => b.asPublicBookmark()),
+      bookmarks: await Promise.all(bookmarksResult.bookmarks.map(async b => b.asPublicBookmark())),
       nextCursor: bookmarksResult.nextCursor,
     }
   }
 
-  private static ensureValidParent(tx: LitekeepDBTransaction, userId: string, parentId: string, listId?: string): void {
-    const lists = tx
+  private static async ensureValidParent(db: DB, userId: string, parentId: string, listId?: string): Promise<void> {
+    const lists = await db
       .select({ id: bookmarkLists.id, parentId: bookmarkLists.parentId })
       .from(bookmarkLists)
       .where(eq(bookmarkLists.userId, userId))
-      .all()
     const parentById = new Map(lists.map(l => [l.id, l.parentId]))
     if (listId !== undefined && listId.length > 0 && parentById.get(listId) === parentId) {
       return
@@ -278,27 +277,21 @@ export abstract class List {
     ctx: AuthedContext,
     input: z.infer<typeof zNewBookmarkListSchema>,
   ): Promise<ManualList | SmartList> {
-    const result = ctx.db.transaction(
-      tx => {
-        if (input.parentId !== undefined && input.parentId !== null && input.parentId.length > 0) {
-          List.ensureValidParent(tx, ctx.user.id, input.parentId)
-        }
-        return tx
-          .insert(bookmarkLists)
-          .values({
-            name: input.name,
-            description: input.description,
-            icon: input.icon,
-            userId: ctx.user.id,
-            parentId: input.parentId,
-            type: input.type,
-            query: input.query,
-          })
-          .returning()
-          .get()
-      },
-      { behavior: 'immediate' },
-    )
+    if (input.parentId !== undefined && input.parentId !== null && input.parentId.length > 0) {
+      await List.ensureValidParent(ctx.db, ctx.user.id, input.parentId)
+    }
+    const [result] = await ctx.db
+      .insert(bookmarkLists)
+      .values({
+        name: input.name,
+        description: input.description,
+        icon: input.icon,
+        userId: ctx.user.id,
+        parentId: input.parentId,
+        type: input.type,
+        query: input.query,
+      })
+      .returning()
     return List.fromData(
       ctx,
       {
@@ -474,15 +467,14 @@ export abstract class List {
     }
   }
 
-  protected cleanupRulesAfterListDeletion(tx: LitekeepDBTransaction): void {
-    const rules = tx
+  protected async buildRuleCleanupStatements() {
+    const rules = await this.ctx.db
       .select({
         id: ruleEngineRulesTable.id,
         event: ruleEngineRulesTable.event,
       })
       .from(ruleEngineRulesTable)
       .where(eq(ruleEngineRulesTable.userId, this.ctx.user.id))
-      .all()
     const rulesToDelete: string[] = []
     const rulesToUpdate: { id: string; event: string }[] = []
 
@@ -495,28 +487,36 @@ export abstract class List {
       }
     }
 
+    const statements = []
     if (rulesToDelete.length > 0) {
-      tx.delete(ruleEngineRulesTable).where(inArray(ruleEngineRulesTable.id, rulesToDelete)).run()
+      statements.push(this.ctx.db.delete(ruleEngineRulesTable).where(inArray(ruleEngineRulesTable.id, rulesToDelete)))
     }
-
     for (const { id, event } of rulesToUpdate) {
-      tx.update(ruleEngineRulesTable).set({ event }).where(eq(ruleEngineRulesTable.id, id)).run()
+      statements.push(this.ctx.db.update(ruleEngineRulesTable).set({ event }).where(eq(ruleEngineRulesTable.id, id)))
     }
+    return statements
   }
 
   async delete(): Promise<void> {
     this.ensureCanManage()
-    this.ctx.db.transaction(tx => {
-      const res = tx
+    const existing = await this.ctx.db.query.bookmarkLists.findFirst({
+      where: and(eq(bookmarkLists.id, this.list.id), eq(bookmarkLists.userId, this.ctx.user.id)),
+      columns: { id: true },
+    })
+    if (!existing) {
+      throw notFound('List not found')
+    }
+    const cleanupStatements = await this.buildRuleCleanupStatements()
+    const [deleted] = await this.ctx.db.batch([
+      this.ctx.db
         .delete(bookmarkLists)
         .where(and(eq(bookmarkLists.id, this.list.id), eq(bookmarkLists.userId, this.ctx.user.id)))
-        .returning({ id: bookmarkLists.id })
-        .all()
-      if (res.length === 0) {
-        throw notFound('List not found')
-      }
-      this.cleanupRulesAfterListDeletion(tx)
-    })
+        .returning({ id: bookmarkLists.id }),
+      ...cleanupStatements,
+    ])
+    if (deleted.length === 0) {
+      throw notFound('List not found')
+    }
   }
 
   async getChildren(): Promise<(ManualList | SmartList)[]> {
@@ -559,29 +559,45 @@ export abstract class List {
 
   async update(input: z.infer<typeof zEditBookmarkListSchemaWithValidation>): Promise<void> {
     this.ensureCanManage()
-    const result = this.ctx.db.transaction(
-      tx => {
-        if (input.parentId !== undefined && input.parentId !== null && input.parentId.length > 0) {
-          List.ensureValidParent(tx, this.ctx.user.id, input.parentId, this.list.id)
-        }
-        return tx
-          .update(bookmarkLists)
-          .set({
-            name: input.name,
-            description: input.description,
-            icon: input.icon,
-            parentId: input.parentId,
-            query: input.query,
-            public: input.public,
-          })
-          .where(and(eq(bookmarkLists.id, this.list.id), eq(bookmarkLists.userId, this.ctx.user.id)))
-          .returning()
-          .all()
-      },
-      { behavior: 'immediate' },
-    )
+    const hasParent = input.parentId !== undefined && input.parentId !== null && input.parentId.length > 0
+    if (hasParent) {
+      await List.ensureValidParent(this.ctx.db, this.ctx.user.id, input.parentId!, this.list.id)
+    }
+    const parentCycleGuard = hasParent
+      ? sql`NOT EXISTS (
+          WITH RECURSIVE ancestors(id, parentId) AS (
+            SELECT id, parentId FROM ${bookmarkLists} WHERE id = ${input.parentId!} AND userId = ${this.ctx.user.id}
+            UNION ALL
+            SELECT bl.id, bl.parentId FROM ${bookmarkLists} bl
+            INNER JOIN ancestors a ON bl.id = a.parentId
+            WHERE bl.userId = ${this.ctx.user.id}
+          )
+          SELECT 1 FROM ancestors WHERE id = ${this.list.id}
+        )`
+      : undefined
+    const result = await this.ctx.db
+      .update(bookmarkLists)
+      .set({
+        name: input.name,
+        description: input.description,
+        icon: input.icon,
+        parentId: input.parentId,
+        query: input.query,
+        public: input.public,
+      })
+      .where(and(eq(bookmarkLists.id, this.list.id), eq(bookmarkLists.userId, this.ctx.user.id), parentCycleGuard))
+      .returning()
 
     if (result.length === 0) {
+      if (hasParent) {
+        const existing = await this.ctx.db.query.bookmarkLists.findFirst({
+          where: and(eq(bookmarkLists.id, this.list.id), eq(bookmarkLists.userId, this.ctx.user.id)),
+          columns: { id: true },
+        })
+        if (existing) {
+          throw badRequest("A list can't be nested under one of its descendants")
+        }
+      }
       throw notFound('List not found')
     }
 
@@ -617,7 +633,7 @@ export abstract class List {
 
   async regenRssToken(): Promise<string> {
     this.ensureCanManage()
-    const newToken = randomBytes(32).toString('hex')
+    const newToken = randomHex(32)
     await this.setRssToken(newToken)
     return newToken
   }
@@ -974,8 +990,8 @@ export class ManualList extends List {
           bookmark.userId,
           bookmarkId,
           [{ type: 'addedToList', listId: this.list.id }],
-          undefined,
           this.ctx.db,
+          this.ctx.env,
         )
       }
     } catch (e) {
@@ -1005,8 +1021,8 @@ export class ManualList extends List {
         bookmark.userId,
         bookmarkId,
         [{ type: 'removedFromList', listId: this.list.id }],
-        undefined,
         this.ctx.db,
+        this.ctx.env,
       )
     }
   }
@@ -1032,24 +1048,27 @@ export class ManualList extends List {
       .innerJoin(bookmarks, eq(bookmarks.id, bookmarksInLists.bookmarkId))
       .where(and(eq(bookmarksInLists.listId, this.list.id), eq(bookmarks.userId, this.ctx.user.id)))
 
-    this.ctx.db.transaction(tx => {
-      if (ownedBookmarks.length > 0) {
-        tx.insert(bookmarksInLists)
+    const statements = []
+    if (ownedBookmarks.length > 0) {
+      statements.push(
+        this.ctx.db
+          .insert(bookmarksInLists)
           .values(
             ownedBookmarks.map(({ id }) => ({
               bookmarkId: id,
               listId: targetList.id,
             })),
           )
-          .onConflictDoNothing()
-          .run()
-      }
-
-      if (deleteSourceAfterMerge) {
-        tx.delete(bookmarkLists).where(eq(bookmarkLists.id, this.list.id)).run()
-        this.cleanupRulesAfterListDeletion(tx)
-      }
-    })
+          .onConflictDoNothing(),
+      )
+    }
+    if (deleteSourceAfterMerge) {
+      statements.push(this.ctx.db.delete(bookmarkLists).where(eq(bookmarkLists.id, this.list.id)))
+      statements.push(...(await this.buildRuleCleanupStatements()))
+    }
+    if (statements.length > 0) {
+      await this.ctx.db.batch(statements as [(typeof statements)[0], ...typeof statements])
+    }
   }
 }
 

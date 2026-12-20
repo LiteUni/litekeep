@@ -10,7 +10,6 @@ import {
   tagsOnBookmarks,
   users,
 } from '@liteuni/litekeep-db/schema'
-import serverConfig from '@liteuni/litekeep-shared/config'
 import { InferenceClientFactory } from '@liteuni/litekeep-shared/inference'
 import { BookmarkTypes } from '@liteuni/litekeep-shared/schemas/bookmarks'
 import { eq } from 'drizzle-orm'
@@ -197,8 +196,8 @@ describe('bookmarks Service', () => {
 
     const { id: userId } = await usersService.whoami(ctx)
     const expectedJob = { bookmarkId: bookmark.id, type: 'delete', userId }
-    expect(SearchIndexingQueue.enqueue).toHaveBeenCalledWith(expectedJob, expect.anything())
-    expect(EmbeddingsQueue.enqueue).toHaveBeenCalledWith(expectedJob, expect.anything())
+    expect(SearchIndexingQueue.enqueue).toHaveBeenCalledWith(ctx.env, expectedJob, expect.anything())
+    expect(EmbeddingsQueue.enqueue).toHaveBeenCalledWith(ctx.env, expectedJob, expect.anything())
   })
 
   it<CustomTestContext>('update bookmark', async ({ ctxFor }) => {
@@ -801,10 +800,10 @@ describe('bookmarks Service', () => {
         modifiedAt: resavedAt,
       })
       expect(afterResave.dbCreatedAt).toEqual(beforeResave.dbCreatedAt)
-      expect(triggerSearchReindexMock).toHaveBeenCalledWith(original.id, {
+      expect(triggerSearchReindexMock).toHaveBeenCalledWith(ctx.env, original.id, {
         groupId: user.id,
       })
-      expect(triggerWebhookSpy).toHaveBeenCalledWith(original.id, 'edited', user.id, {
+      expect(triggerWebhookSpy).toHaveBeenCalledWith(original.id, 'edited', user.id, ctx.env, {
         groupId: user.id,
       })
     } finally {
@@ -937,7 +936,15 @@ describe('bookmarks Service', () => {
       values.push(bookmarkWithDate(now))
     }
 
-    const inserted = await db.insert(bookmarks).values(values).returning()
+    const inserted: (typeof bookmarks.$inferSelect)[] = []
+    for (let i = 0; i < values.length; i += 5) {
+      inserted.push(
+        ...(await db
+          .insert(bookmarks)
+          .values(values.slice(i, i + 5))
+          .returning()),
+      )
+    }
 
     const validateWithLimit = async (limit: number) => {
       const results: string[] = []
@@ -1167,8 +1174,14 @@ describe('bookmarks Service', () => {
       })
 
       expect(result.summary).toBe('A note summary')
-      const [prompt] = inferFromText.mock.calls[0]
+      const [prompt, options] = inferFromText.mock.calls[0]
       expect(prompt).toContain('A note that is worth summarizing')
+      expect(options).toMatchObject({
+        schema: null,
+        cacheKey: `litekeep:summary:${ctx.user.id}`,
+      })
+      expect(options.systemPrompt).toBeTruthy()
+      expect(options.systemPrompt).not.toContain('A note that is worth summarizing')
     })
 
     it<CustomTestContext>('summarizes an asset bookmark with extracted content', async ({ ctxFor, db }) => {
@@ -1220,6 +1233,7 @@ describe('bookmarks Service', () => {
   describe('preserveVideo', () => {
     it<CustomTestContext>('is rejected when on-demand video downloads are disabled', async ({ ctxFor }) => {
       const ctx = ctxFor(0)
+      ctx.env = { ...ctx.env, CRAWLER_VIDEO_DOWNLOAD_ON_DEMAND: 'false' }
       const bookmark = await bookmarksService.createBookmark(ctx, {
         url: 'https://youtube.com/watch?v=abc',
         type: BookmarkTypes.LINK,
@@ -1227,19 +1241,15 @@ describe('bookmarks Service', () => {
       const enqueueMock = getTestQueueMocks().VideoWorkerQueue.enqueue
       enqueueMock.mockClear()
 
-      const originalValue = serverConfig.crawler.downloadVideoOnDemand
-      serverConfig.crawler.downloadVideoOnDemand = false
-      try {
-        await expect(bookmarksService.preserveVideo(ctx, { bookmarkId: bookmark.id })).rejects.toThrow(/disabled/)
-      } finally {
-        serverConfig.crawler.downloadVideoOnDemand = originalValue
-      }
+      await expect(bookmarksService.preserveVideo(ctx, { bookmarkId: bookmark.id })).rejects.toThrow(/disabled/)
       expect(enqueueMock).not.toHaveBeenCalled()
     })
 
     it<CustomTestContext>('enqueues an on-demand video download for links', async ({ ctxFor }) => {
       const ctx0 = ctxFor(0)
       const ctx1 = ctxFor(1)
+      ctx0.env = { ...ctx0.env, CRAWLER_VIDEO_DOWNLOAD_ON_DEMAND: 'true' }
+      ctx1.env = { ...ctx1.env, CRAWLER_VIDEO_DOWNLOAD_ON_DEMAND: 'true' }
       const bookmark = await bookmarksService.createBookmark(ctx0, {
         url: 'https://youtube.com/watch?v=abc',
         type: BookmarkTypes.LINK,
@@ -1251,27 +1261,22 @@ describe('bookmarks Service', () => {
       const enqueueMock = getTestQueueMocks().VideoWorkerQueue.enqueue
       enqueueMock.mockClear()
 
-      const originalValue = serverConfig.crawler.downloadVideoOnDemand
-      serverConfig.crawler.downloadVideoOnDemand = true
-      try {
-        await bookmarksService.preserveVideo(ctx0, { bookmarkId: bookmark.id })
-        expect(enqueueMock).toHaveBeenCalledWith(
-          {
-            bookmarkId: bookmark.id,
-            url: 'https://youtube.com/watch?v=abc',
-            onDemand: true,
-          },
-          expect.objectContaining({ groupId: ctx0.user.id }),
-        )
+      await bookmarksService.preserveVideo(ctx0, { bookmarkId: bookmark.id })
+      expect(enqueueMock).toHaveBeenCalledWith(
+        ctx0.env,
+        {
+          bookmarkId: bookmark.id,
+          url: 'https://youtube.com/watch?v=abc',
+          onDemand: true,
+        },
+        expect.objectContaining({ groupId: ctx0.user.id }),
+      )
 
-        await expect(bookmarksService.preserveVideo(ctx0, { bookmarkId: textBookmark.id })).rejects.toThrow(
-          /link bookmarks/,
-        )
+      await expect(bookmarksService.preserveVideo(ctx0, { bookmarkId: textBookmark.id })).rejects.toThrow(
+        /link bookmarks/,
+      )
 
-        await expect(bookmarksService.preserveVideo(ctx1, { bookmarkId: bookmark.id })).rejects.toThrow()
-      } finally {
-        serverConfig.crawler.downloadVideoOnDemand = originalValue
-      }
+      await expect(bookmarksService.preserveVideo(ctx1, { bookmarkId: bookmark.id })).rejects.toThrow()
       expect(enqueueMock).toHaveBeenCalledTimes(1)
     })
   })

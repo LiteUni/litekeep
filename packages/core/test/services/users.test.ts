@@ -1,63 +1,21 @@
 import type { CustomTestContext } from '../test-utils'
-import * as fs from 'node:fs'
-import * as path from 'node:path'
 import { accounts, assets, AssetTypes, bookmarks, users } from '@liteuni/litekeep-db/schema'
-import serverConfig from '@liteuni/litekeep-shared/config'
 import { BookmarkTypes } from '@liteuni/litekeep-shared/schemas/bookmarks'
 import { WRAPPED_MIN_BOOKMARKS, WRAPPED_YEAR } from '@liteuni/litekeep-shared/wrapped'
 import { eq } from 'drizzle-orm'
-import { afterAll, assert, beforeEach, describe, expect, it, vi } from 'vitest'
+import { assert, beforeEach, describe, expect, it } from 'vitest'
 import { credentialProviderId, setUserPassword, verifyPasswordHash } from '../../src/auth/index'
 import { bookmarksService, highlightsService, listsService, tagsService, usersService } from '../../src/services/index'
-import { buildTestContext, createTestUser, defaultBeforeEach, getTestQueueMocks } from '../test-utils'
-
-vi.mock('@liteuni/litekeep-shared/config', async original => {
-  const mod = await original<typeof import('@liteuni/litekeep-shared/config')>()
-  const nodeFs = await import('node:fs')
-  const os = await import('node:os')
-  const nodePath = await import('node:path')
-  return {
-    ...mod,
-    default: {
-      ...mod.default,
-      assetsDir: nodeFs.mkdtempSync(nodePath.join(os.tmpdir(), 'litekeep-users-test-assets-')),
-      auth: {
-        ...mod.default.auth,
-        emailVerificationRequired: true,
-      },
-      email: {
-        smtp: {
-          host: 'test-smtp.example.com',
-          port: 587,
-          secure: false,
-          user: 'test@example.com',
-          password: 'test-password',
-          from: 'test@example.com',
-        },
-      },
-    },
-  }
-})
+import { buildTestContext, createTestEnv, createTestUser, defaultBeforeEach, getTestQueueMocks } from '../test-utils'
 
 beforeEach<CustomTestContext>(defaultBeforeEach(false))
-afterAll(async () => {
-  await fs.promises.rm(serverConfig.assetsDir, {
-    recursive: true,
-    force: true,
-  })
-})
 
 async function writeAssetFile(userId: string, assetId: string) {
-  const assetDir = path.join(serverConfig.assetsDir, userId, assetId)
-  await fs.promises.mkdir(assetDir, { recursive: true })
-  await fs.promises.writeFile(path.join(assetDir, 'asset.bin'), 'asset')
+  await createTestEnv().ASSETS_BUCKET.put(`${userId}/${assetId}`, 'asset')
 }
 
 async function assetExists(userId: string, assetId: string) {
-  return fs.promises
-    .access(path.join(serverConfig.assetsDir, userId, assetId, 'asset.bin'))
-    .then(() => true)
-    .catch(() => false)
+  return (await createTestEnv().ASSETS_BUCKET.head(`${userId}/${assetId}`)) !== null
 }
 
 describe('users Service', () => {
@@ -670,10 +628,15 @@ describe('users Service', () => {
       expect(deletedUser).toHaveLength(0)
 
       expect(SearchIndexingQueue.enqueue).toHaveBeenCalledWith(
+        ctx.env,
         { userId: user.id, type: 'delete_user' },
         expect.anything(),
       )
-      expect(EmbeddingsQueue.enqueue).toHaveBeenCalledWith({ userId: user.id, type: 'delete_user' }, expect.anything())
+      expect(EmbeddingsQueue.enqueue).toHaveBeenCalledWith(
+        ctx.env,
+        { userId: user.id, type: 'delete_user' },
+        expect.anything(),
+      )
     })
 
     it<CustomTestContext>('deleteAccount - wrong password', async ({ db }) => {
@@ -890,15 +853,17 @@ describe('users Service', () => {
 
 describe('wrapped', () => {
   async function insertBookmarksAt(db: CustomTestContext['db'], userId: string, timestamps: string[]) {
-    await db.insert(bookmarks).values(
-      timestamps.map(ts => ({
-        userId,
-        type: BookmarkTypes.TEXT,
-        createdAt: new Date(ts),
-        archived: false,
-        favourited: false,
-      })),
-    )
+    for (let i = 0; i < timestamps.length; i += 5) {
+      await db.insert(bookmarks).values(
+        timestamps.slice(i, i + 5).map(ts => ({
+          userId,
+          type: BookmarkTypes.TEXT,
+          createdAt: new Date(ts),
+          archived: false,
+          favourited: false,
+        })),
+      )
+    }
   }
 
   it<CustomTestContext>('is only offered above the threshold', async ({ db }) => {

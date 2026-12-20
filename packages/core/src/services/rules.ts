@@ -103,35 +103,33 @@ export class RuleEngineRuleModel {
     ctx: AuthedContext,
     input: z.infer<typeof zNewRuleEngineRuleSchema>,
   ): Promise<RuleEngineRuleModel> {
-    const insertedRule = ctx.db.transaction(tx => {
-      const [newRule] = tx
-        .insert(ruleEngineRulesTable)
-        .values({
-          name: input.name,
-          description: input.description,
-          enabled: input.enabled,
-          event: JSON.stringify(input.event),
-          condition: JSON.stringify(input.condition),
-          userId: ctx.user.id,
-        })
-        .returning()
-        .all()
-
-      if (input.actions.length > 0) {
-        tx.insert(ruleEngineActionsTable)
-          .values(
-            input.actions.map((action: RuleEngineAction) => ({
-              userId: ctx.user.id,
-              ruleId: newRule.id,
-              action: JSON.stringify(action),
-            })),
-          )
-          .run()
-      }
-      return newRule
+    const ruleId = globalThis.crypto.randomUUID()
+    const insertRuleStmt = ctx.db.insert(ruleEngineRulesTable).values({
+      id: ruleId,
+      name: input.name,
+      description: input.description,
+      enabled: input.enabled,
+      event: JSON.stringify(input.event),
+      condition: JSON.stringify(input.condition),
+      userId: ctx.user.id,
     })
 
-    return RuleEngineRuleModel.fromId(ctx, insertedRule.id)
+    if (input.actions.length > 0) {
+      await ctx.db.batch([
+        insertRuleStmt,
+        ctx.db.insert(ruleEngineActionsTable).values(
+          input.actions.map((action: RuleEngineAction) => ({
+            userId: ctx.user.id,
+            ruleId,
+            action: JSON.stringify(action),
+          })),
+        ),
+      ])
+    } else {
+      await insertRuleStmt
+    }
+
+    return RuleEngineRuleModel.fromId(ctx, ruleId)
   }
 
   async update(input: z.infer<typeof zUpdateRuleEngineRuleSchema>): Promise<void> {
@@ -139,38 +137,40 @@ export class RuleEngineRuleModel {
       throw badRequest('ID mismatch')
     }
 
-    this.ctx.db.transaction(tx => {
-      const result = tx
-        .update(ruleEngineRulesTable)
-        .set({
-          name: input.name,
-          description: input.description,
-          enabled: input.enabled,
-          event: JSON.stringify(input.event),
-          condition: JSON.stringify(input.condition),
-        })
-        .where(and(eq(ruleEngineRulesTable.id, this.rule.id), eq(ruleEngineRulesTable.userId, this.ctx.user.id)))
-        .returning({ id: ruleEngineRulesTable.id })
-        .all()
-
-      if (result.length === 0) {
-        throw notFound('Rule not found')
-      }
-
-      if (input.actions.length > 0) {
-        tx.delete(ruleEngineActionsTable).where(eq(ruleEngineActionsTable.ruleId, input.id)).run()
-
-        tx.insert(ruleEngineActionsTable)
-          .values(
-            input.actions.map((action: RuleEngineAction) => ({
-              userId: this.ctx.user.id,
-              ruleId: input.id,
-              action: JSON.stringify(action),
-            })),
-          )
-          .run()
-      }
+    const existing = await this.ctx.db.query.ruleEngineRulesTable.findFirst({
+      where: and(eq(ruleEngineRulesTable.id, this.rule.id), eq(ruleEngineRulesTable.userId, this.ctx.user.id)),
+      columns: { id: true },
     })
+    if (!existing) {
+      throw notFound('Rule not found')
+    }
+
+    const updateRuleStmt = this.ctx.db
+      .update(ruleEngineRulesTable)
+      .set({
+        name: input.name,
+        description: input.description,
+        enabled: input.enabled,
+        event: JSON.stringify(input.event),
+        condition: JSON.stringify(input.condition),
+      })
+      .where(and(eq(ruleEngineRulesTable.id, this.rule.id), eq(ruleEngineRulesTable.userId, this.ctx.user.id)))
+
+    if (input.actions.length > 0) {
+      await this.ctx.db.batch([
+        updateRuleStmt,
+        this.ctx.db.delete(ruleEngineActionsTable).where(eq(ruleEngineActionsTable.ruleId, input.id)),
+        this.ctx.db.insert(ruleEngineActionsTable).values(
+          input.actions.map((action: RuleEngineAction) => ({
+            userId: this.ctx.user.id,
+            ruleId: input.id,
+            action: JSON.stringify(action),
+          })),
+        ),
+      ])
+    } else {
+      await updateRuleStmt
+    }
 
     this.rule = (await RuleEngineRuleModel.fromId(this.ctx, this.rule.id)).rule
   }

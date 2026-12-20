@@ -1,12 +1,13 @@
 import type { AuthedContext, RequestContext } from '../context/context'
-import { randomBytes } from 'node:crypto'
+import type { LitekeepEnv } from '@liteuni/litekeep-shared/config'
 import { invites, users } from '@liteuni/litekeep-db/schema'
 import { getAdminApiKeyScope } from '@liteuni/litekeep-shared/schemas/api-keys'
 import { PASSWORD_MIN_LENGTH, zUserNameSchema } from '@liteuni/litekeep-shared/schemas/users'
 import { eq } from 'drizzle-orm'
 import { z } from 'zod'
+import { randomHex } from '../auth/crypto'
 import { assertAdmin, assertApiKeyScope } from '../auth/scopes'
-import { createEmailTransporter, sendInviteEmail } from '../email/email'
+import { isEmailConfigured, sendInviteEmail } from '../email/email'
 import { badRequest, notFound } from '../errors/app-error'
 import { enforceRateLimit } from '../rate-limit/rate-limit'
 import { User } from './users'
@@ -22,13 +23,12 @@ export const zAcceptInviteSchema = z.object({
   password: z.string().min(PASSWORD_MIN_LENGTH),
 })
 
-async function trySendInviteEmail(email: string, token: string, inviterName: string): Promise<void> {
-  const transporter = createEmailTransporter()
-  if (!transporter) {
+async function trySendInviteEmail(env: LitekeepEnv, email: string, token: string, inviterName: string): Promise<void> {
+  if (!isEmailConfigured(env)) {
     return
   }
   try {
-    await sendInviteEmail(transporter, email, token, inviterName)
+    await sendInviteEmail(env, email, token, inviterName)
   } catch (error) {
     console.error('Failed to send invite email:', error)
   }
@@ -54,7 +54,7 @@ export const invitesService = {
       throw badRequest('An active invite for this email already exists')
     }
 
-    const token = randomBytes(32).toString('hex')
+    const token = randomHex(32)
     const [invite] = await ctx.db
       .insert(invites)
       .values({
@@ -65,6 +65,7 @@ export const invitesService = {
       .returning()
 
     await trySendInviteEmail(
+      ctx.env,
       input.email,
       token,
       ctx.user.name !== undefined && ctx.user.name !== null && ctx.user.name.length > 0
@@ -141,13 +142,17 @@ export const invitesService = {
       throw badRequest('User with this email already exists')
     }
 
-    const user = await User.createRaw(ctx.db, {
-      name: input.name,
-      email: invite.email,
-      password: input.password,
-      role: 'user',
-      emailVerified: true,
-    })
+    const user = await User.createRaw(
+      ctx.db,
+      {
+        name: input.name,
+        email: invite.email,
+        password: input.password,
+        role: 'user',
+        emailVerified: true,
+      },
+      ctx.env,
+    )
 
     await ctx.db.delete(invites).where(eq(invites.id, invite.id))
 
@@ -184,10 +189,11 @@ export const invitesService = {
       throw notFound('Invite not found')
     }
 
-    const newToken = randomBytes(32).toString('hex')
+    const newToken = randomHex(32)
     await ctx.db.update(invites).set({ token: newToken }).where(eq(invites.id, rawInput.inviteId))
 
     await trySendInviteEmail(
+      ctx.env,
       invite.email,
       newToken,
       ctx.user.name !== undefined && ctx.user.name !== null && ctx.user.name.length > 0
