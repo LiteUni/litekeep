@@ -43,6 +43,7 @@ import type {
   VectorStoreProviderConfig,
 } from './providers'
 import { z } from 'zod'
+import sharedPackageJson from '../../package.json' with { type: 'json' }
 import {
   browserEnvShape,
   detectCdpProviderName,
@@ -481,7 +482,7 @@ function buildServerConfigObject(val: z.infer<typeof envSchema>, envBindings: { 
       privacyPolicyUrl: val.PRIVACY_POLICY_URL,
     },
     allowSigninPageIndexing: val.ALLOW_SIGNIN_PAGE_INDEXING,
-    serverVersion: val.SERVER_VERSION,
+    serverVersion: hasText(val.SERVER_VERSION) ? val.SERVER_VERSION : sharedPackageJson.version,
     changelogVersion: val.CHANGELOG_VERSION,
     disableNewReleaseCheck: val.DISABLE_NEW_RELEASE_CHECK,
     webhook: {

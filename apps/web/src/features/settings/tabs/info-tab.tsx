@@ -54,12 +54,9 @@ export function InfoTab(): JSX.Element {
     },
   )
 
-  const avatarSrc = () => {
+  const hasAvatar = () => {
     const img = user()?.image
-    if (img === undefined || img === null || img.length === 0) {
-      return null
-    }
-    return img.startsWith('/') || img.startsWith('http') ? img : assetsApi.contentUrl(img)
+    return img !== undefined && img !== null && img.length > 0
   }
 
   async function handleSaveName(event: SubmitEvent): Promise<void> {
@@ -112,7 +109,7 @@ export function InfoTab(): JSX.Element {
       return
     }
     if (newPassword() !== confirmPassword()) {
-      setPasswordError(t('form_errors.passwords_do_not_match'))
+      setPasswordError(t('auth.passwords_do_not_match'))
       return
     }
     setSavingPassword(true)
@@ -156,7 +153,7 @@ export function InfoTab(): JSX.Element {
     <div class="space-y-6">
       <SettingsSection title={t('settings.info.avatar.title')} description={t('settings.info.avatar.description')}>
         <div class="flex flex-wrap items-center gap-4">
-          <Avatar src={avatarSrc()} name={user()?.name ?? user()?.email} size="lg" />
+          <Avatar src={user()?.image} name={user()?.name ?? user()?.email} size="lg" />
           <input
             ref={el => {
               avatarInputRef = el
@@ -174,9 +171,9 @@ export function InfoTab(): JSX.Element {
           />
           <Button variant="outline" size="sm" loading={uploadingAvatar()} onClick={() => avatarInputRef?.click()}>
             <Upload class="h-4 w-4" aria-hidden="true" />
-            {avatarSrc() !== null ? t('settings.info.avatar.change') : t('settings.info.avatar.upload')}
+            {hasAvatar() ? t('settings.info.avatar.change') : t('settings.info.avatar.upload')}
           </Button>
-          <Show when={avatarSrc() !== null}>
+          <Show when={hasAvatar()}>
             <Button variant="ghost" size="sm" onClick={() => setRemoveAvatarOpen(true)}>
               {t('settings.info.avatar.remove')}
             </Button>

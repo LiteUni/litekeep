@@ -156,7 +156,7 @@ describe('bookmarks feature', () => {
         })
       }
       if (url === '/api/v1/users/me/settings') {
-        return new Response(JSON.stringify({ bookmarkClickAction: 'open_bookmark_details' }), {
+        return new Response(JSON.stringify({ bookmarkClickAction: 'expand_bookmark_preview' }), {
           status: 200,
           headers: { 'content-type': 'application/json' },
         })

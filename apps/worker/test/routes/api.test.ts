@@ -28,6 +28,10 @@ describe('worker HTTP API routes', () => {
     expect(version.status).toBe(200)
     expect(await version.json()).toEqual({ version: '1.2.3-serverless' })
 
+    const defaultVersion = await createTestHarness().request('/api/version')
+    expect(defaultVersion.status).toBe(200)
+    expect(await defaultVersion.json()).toEqual({ version: '0.1.0' })
+
     const config = await harness.request('/api/v1/config')
     expect(config.status).toBe(200)
     expect(await config.json()).toMatchObject({ publicUrl: 'http://localhost:8787', oauthProviders: [] })

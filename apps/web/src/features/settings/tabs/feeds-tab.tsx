@@ -198,7 +198,7 @@ export function FeedsTab(): JSX.Element {
                       </TableCell>
                       <TableCell>
                         <Switch
-                          aria-label={t('settings.feeds.feed_enabled_toggle')}
+                          aria-label={t('settings.feeds.feed_enabled_toggle', { name: feed.name })}
                           checked={feed.enabled}
                           onChange={next => updateMutation.mutate({ feedId: feed.id, body: { enabled: next } })}
                         />
@@ -287,7 +287,7 @@ export function FeedsTab(): JSX.Element {
         open={deleteTarget() !== null}
         onOpenChange={open => !open && setDeleteTarget(null)}
         title={t('actions.delete')}
-        description={t('settings.feeds.delete_description')}
+        description={t('settings.feeds.delete_description', { name: deleteTarget()?.name ?? '' })}
         confirmLabel={t('actions.delete')}
         destructive
         onConfirm={handleConfirmDeleteFeed}

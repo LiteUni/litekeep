@@ -181,6 +181,8 @@ export function UsersTab(): JSX.Element {
     }
   }
 
+  const revokeInviteEmail = () => invitesQuery.data()?.invites.find(inv => inv.id === revokeInviteId())?.email ?? ''
+
   const handleConfirmRevokeInvite = async (): Promise<void> => {
     const id = revokeInviteId()
     if (id !== null) {
@@ -343,7 +345,7 @@ export function UsersTab(): JSX.Element {
       </SettingsSection>
 
       <SettingsSection
-        title={t('admin.invites.title')}
+        title={t('admin.invites.title', { count: invitesQuery.data()?.invites.length ?? 0 })}
         actions={
           <Button size="sm" variant="outline" onClick={() => setInviteOpen(true)}>
             <Send class="h-4 w-4" aria-hidden="true" />
@@ -588,7 +590,7 @@ export function UsersTab(): JSX.Element {
         open={revokeInviteId() !== null}
         onOpenChange={open => !open && setRevokeInviteId(null)}
         title={t('admin.invites.revoke_invite')}
-        description={t('admin.invites.revoke_confirmation')}
+        description={t('admin.invites.revoke_confirmation', { email: revokeInviteEmail() })}
         confirmLabel={t('admin.invites.revoke_invite')}
         destructive
         onConfirm={handleConfirmRevokeInvite}

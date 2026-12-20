@@ -1,6 +1,6 @@
 import type { JSX } from '@solidjs/web'
 import { ChevronDown } from '@lucide/solid'
-import { For, omit, Show } from 'solid-js'
+import { createEffect, For, omit, Show } from 'solid-js'
 import { cn } from '@/lib/cn'
 import { buildFieldDescribedBy, FormFieldShell, invokeEventHandler, useFieldIds } from './form-field'
 
@@ -22,6 +22,7 @@ export interface SelectProps extends JSX.SelectHTMLAttributes<HTMLSelectElement>
 export function Select(props: SelectProps): JSX.Element {
   const selectId = useFieldIds(() => props.id)
   const hasError = () => props.error !== undefined && props.error.length > 0
+  let selectEl: HTMLSelectElement | undefined
   const rest = omit(
     props,
     'id',
@@ -36,6 +37,17 @@ export function Select(props: SelectProps): JSX.Element {
     'aria-invalid',
     'aria-describedby',
     'onChange',
+    'value',
+  )
+
+  // Sync value after options render so non-first and async options select properly
+  createEffect(
+    () => [props.value, props.options] as const,
+    ([value]) => {
+      if (selectEl && value !== undefined) {
+        selectEl.value = String(value)
+      }
+    },
   )
 
   return (
@@ -49,6 +61,9 @@ export function Select(props: SelectProps): JSX.Element {
       <div class="relative">
         <select
           {...rest}
+          ref={el => {
+            selectEl = el
+          }}
           id={selectId()}
           onChange={event => invokeEventHandler(props.onChange, event)}
           aria-invalid={props['aria-invalid'] ?? (hasError() ? 'true' : undefined)}
@@ -70,7 +85,11 @@ export function Select(props: SelectProps): JSX.Element {
             {items => (
               <For each={items()}>
                 {option => (
-                  <option value={option.value} disabled={option.disabled}>
+                  <option
+                    value={option.value}
+                    disabled={option.disabled}
+                    selected={props.value !== undefined ? option.value === String(props.value) : undefined}
+                  >
                     {option.label}
                   </option>
                 )}

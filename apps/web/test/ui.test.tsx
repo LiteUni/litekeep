@@ -3,6 +3,7 @@ import { createSignal, flush } from 'solid-js'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   ActionButton,
+  Avatar,
   Button,
   Checkbox,
   CommandPalette,
@@ -368,5 +369,39 @@ describe('ui primitives', () => {
         reset()
       }
     }
+  })
+
+  it('resolves bare avatar asset IDs and resets error fallback when src changes', () => {
+    const [src, setSrc] = createSignal<string | null>('asset_123')
+    render(() => <Avatar src={src()} name="mzwing" />)
+
+    const firstImg = document.querySelector('img') as HTMLImageElement
+    expect(firstImg.getAttribute('src')).toBe('/api/assets/asset_123')
+
+    fireEvent.error(firstImg)
+    flush()
+    expect(document.querySelector('img')).toBeNull()
+    expect(screen.getByText('MZ')).toBeTruthy()
+
+    setSrc('asset_456')
+    flush()
+    const nextImg = document.querySelector('img') as HTMLImageElement
+    expect(nextImg.getAttribute('src')).toBe('/api/assets/asset_456')
+  })
+
+  it('initializes Select value to a non-first option on mount', () => {
+    render(() => (
+      <Select
+        label="Order"
+        value="oldest"
+        options={[
+          { value: 'newest', label: 'Newest' },
+          { value: 'oldest', label: 'Oldest' },
+        ]}
+      />
+    ))
+
+    const select = screen.getByLabelText<HTMLSelectElement>('Order')
+    expect(select.value).toBe('oldest')
   })
 })

@@ -836,3 +836,11 @@ describe('provider config resolvers and binding precedence', () => {
     })
   })
 })
+
+describe('parseServerConfig serverVersion', () => {
+  it('defaults serverVersion to the package version when SERVER_VERSION is unset or empty', () => {
+    expect(parseServerConfig({}).serverVersion).toBe('0.1.0')
+    expect(parseServerConfig({ SERVER_VERSION: '' }).serverVersion).toBe('0.1.0')
+    expect(parseServerConfig({ SERVER_VERSION: '1.2.3' }).serverVersion).toBe('1.2.3')
+  })
+})

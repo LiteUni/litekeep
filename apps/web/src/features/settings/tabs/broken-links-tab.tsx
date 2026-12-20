@@ -68,7 +68,11 @@ export function BrokenLinksTab(): JSX.Element {
         variant: 'success',
       })
     },
-    onError: error => showErrorToast(t('settings.broken_links.action_failed'), error),
+    onError: error =>
+      showErrorToast(
+        t('settings.broken_links.action_failed', { count: selectedIds().size, total: selectedIds().size }),
+        error,
+      ),
   })
 
   const visibleItems = createMemo(() => {
@@ -107,15 +111,21 @@ export function BrokenLinksTab(): JSX.Element {
 
   async function retryIds(ids: string[]): Promise<void> {
     if (ids.length === 0) return
-    try {
-      await Promise.all(ids.map(async id => bookmarksApi.recrawl(id)))
+    const results = await Promise.allSettled(ids.map(async id => bookmarksApi.recrawl(id)))
+    const failures = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected')
+    const succeededCount = ids.length - failures.length
+    if (succeededCount > 0) {
       await brokenQuery.refetch()
       pushToast({
-        title: t('settings.broken_links.queued_count', { count: ids.length }),
+        title: t('settings.broken_links.queued_count', { count: succeededCount }),
         variant: 'success',
       })
-    } catch (error) {
-      showErrorToast(t('settings.broken_links.action_failed'), error)
+    }
+    if (failures.length > 0) {
+      showErrorToast(
+        t('settings.broken_links.action_failed', { count: failures.length, total: ids.length }),
+        failures[0].reason,
+      )
     }
   }
 
@@ -220,7 +230,9 @@ export function BrokenLinksTab(): JSX.Element {
                     <TableRow>
                       <TableCell>
                         <Checkbox
-                          aria-label={t('settings.maintenance.select_item')}
+                          aria-label={t('settings.maintenance.select_item', {
+                            name: item.title ?? item.url ?? item.id,
+                          })}
                           checked={selectedIds().has(item.id)}
                           onChange={checked => toggleRow(item.id, checked)}
                         />

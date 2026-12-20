@@ -467,7 +467,7 @@ export function RulesTab(): JSX.Element {
                     </div>
                     <div class="flex shrink-0 items-center gap-3">
                       <Switch
-                        aria-label={t('settings.rules.rule_enabled_toggle')}
+                        aria-label={t('settings.rules.rule_enabled_toggle', { name: rule.name })}
                         checked={rule.enabled}
                         onChange={enabled => updateMutation.mutate({ id: rule.id, body: { enabled } })}
                       />
@@ -510,7 +510,7 @@ export function RulesTab(): JSX.Element {
               />
               <div class="flex items-end pb-1">
                 <Switch
-                  label={t('settings.rules.rule_enabled_toggle')}
+                  label={t('settings.rules.rule_enabled')}
                   checked={draftEnabled()}
                   onChange={setDraftEnabled}
                   containerClass="w-full"

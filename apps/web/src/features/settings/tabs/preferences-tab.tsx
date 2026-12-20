@@ -20,7 +20,8 @@ const fallbackTimezones = [
 function listAvailableTimezones(): string[] {
   if (typeof Intl !== 'undefined' && typeof Intl.supportedValuesOf === 'function') {
     try {
-      return Intl.supportedValuesOf('timeZone')
+      const zones = Intl.supportedValuesOf('timeZone')
+      return zones.includes('UTC') ? zones : ['UTC', ...zones]
     } catch {
       return fallbackTimezones
     }
@@ -37,12 +38,15 @@ export function PreferencesTab(): JSX.Element {
   const { settings, updateSettings } = useUserSettings()
   const [savingKey, setSavingKey] = createSignal<string | null>(null)
 
-  const timezoneOptions = createMemo(() =>
-    listAvailableTimezones().map(tz => ({
+  const timezoneOptions = createMemo(() => {
+    const zones = listAvailableTimezones()
+    const current = settings().timezone
+    const allZones = current.length > 0 && !zones.includes(current) ? [current, ...zones] : zones
+    return allZones.map(tz => ({
       value: tz,
       label: tz,
-    })),
-  )
+    }))
+  })
 
   async function savePatch(field: string, patch: ZUpdateUserSettingsInput): Promise<void> {
     setSavingKey(field)
@@ -67,9 +71,9 @@ export function PreferencesTab(): JSX.Element {
             aria-label={t('settings.preferences.appearance')}
             value={mode()}
             options={[
-              { value: 'system', label: 'System' },
-              { value: 'light', label: 'Light' },
-              { value: 'dark', label: 'Dark' },
+              { value: 'system', label: t('shell.theme_system') },
+              { value: 'light', label: t('shell.theme_light') },
+              { value: 'dark', label: t('shell.theme_dark') },
             ]}
             onChange={event => setMode(event.currentTarget.value as ThemeMode)}
             class="min-w-44"
@@ -103,7 +107,7 @@ export function PreferencesTab(): JSX.Element {
                 label: t('settings.info.user_settings.bookmark_click_action.open_external_url'),
               },
               {
-                value: 'open_bookmark_details',
+                value: 'expand_bookmark_preview',
                 label: t('settings.info.user_settings.bookmark_click_action.open_bookmark_details'),
               },
             ]}

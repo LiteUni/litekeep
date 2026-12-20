@@ -222,6 +222,8 @@ describe('web admin workspace', () => {
 
     await screen.findByText('member@example.com')
     await screen.findByText('newbie@example.com')
+    await screen.findByText('User invitations (1)')
+    expect(document.body.textContent).not.toContain('{{')
 
     fireEvent.click(screen.getByRole('button', { name: 'Send invite' }))
     flush()

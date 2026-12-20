@@ -1,5 +1,6 @@
 import type { JSX } from '@solidjs/web'
 import { createSignal, Show } from 'solid-js'
+import { buildApiUrl } from '@/api/client'
 import { cn } from '@/lib/cn'
 
 type AvatarSize = 'xs' | 'sm' | 'md' | 'lg'
@@ -36,9 +37,33 @@ function getInitials(name?: string | null): string {
   return `${parts[0][0] ?? ''}${parts[parts.length - 1][0] ?? ''}`.toUpperCase()
 }
 
+function resolveAvatarSrc(src?: string | null): string | null {
+  if (src === undefined || src === null) {
+    return null
+  }
+  const trimmed = src.trim()
+  if (trimmed.length === 0) {
+    return null
+  }
+  if (
+    trimmed.startsWith('/') ||
+    trimmed.startsWith('http://') ||
+    trimmed.startsWith('https://') ||
+    trimmed.startsWith('data:') ||
+    trimmed.startsWith('blob:')
+  ) {
+    return trimmed
+  }
+  return buildApiUrl(`/api/assets/${encodeURIComponent(trimmed)}`)
+}
+
 export function Avatar(props: AvatarProps): JSX.Element {
-  const [failed, setFailed] = createSignal(false)
-  const showImage = () => props.src !== undefined && props.src !== null && props.src.length > 0 && !failed()
+  const [failedSrc, setFailedSrc] = createSignal<string | null>(null)
+  const resolvedSrc = () => resolveAvatarSrc(props.src)
+  const showImage = () => {
+    const src = resolvedSrc()
+    return src !== null && failedSrc() !== src
+  }
 
   return (
     <span
@@ -50,10 +75,10 @@ export function Avatar(props: AvatarProps): JSX.Element {
     >
       <Show when={showImage()} fallback={<span>{getInitials(props.name)}</span>}>
         <img
-          src={props.src ?? undefined}
+          src={resolvedSrc() ?? undefined}
           alt={props.alt ?? props.name ?? ''}
           class="h-full w-full object-cover"
-          onError={() => setFailed(true)}
+          onError={() => setFailedSrc(resolvedSrc())}
         />
       </Show>
     </span>

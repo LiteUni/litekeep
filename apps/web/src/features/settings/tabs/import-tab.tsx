@@ -288,6 +288,8 @@ export function ImportTab(props: { sessionId?: string }): JSX.Element {
     await sessionsQuery.refetch()
   }
 
+  const currentSourceMeta = () => importSourceOptions.find(opt => opt.value === source()) ?? importSourceOptions[0]
+
   async function handleFiles(files: File[]): Promise<void> {
     const file = files[0]
     if (file === undefined || importing()) return
@@ -318,9 +320,12 @@ export function ImportTab(props: { sessionId?: string }): JSX.Element {
         variant: 'success',
       })
     } catch (error) {
-      const msg = error instanceof Error ? error.message : t('settings.import.invalid_file')
+      const msg =
+        error instanceof Error
+          ? error.message
+          : t('settings.import.invalid_file', { name: currentSourceMeta().fallback })
       setImportError(msg)
-      showErrorToast(t('settings.import.invalid_file'), error)
+      showErrorToast(t('settings.import.invalid_file', { name: currentSourceMeta().fallback }), error)
     } finally {
       setImporting(false)
     }
@@ -330,8 +335,6 @@ export function ImportTab(props: { sessionId?: string }): JSX.Element {
     (action: 'pause' | 'resume' | 'finalize', sessionId: string): (() => Promise<void>) =>
     async () =>
       handleSessionAction(action, sessionId)
-
-  const currentSourceMeta = () => importSourceOptions.find(opt => opt.value === source()) ?? importSourceOptions[0]
 
   return (
     <Show when={props.sessionId === undefined} fallback={<ImportSessionDetailView sessionId={props.sessionId!} />}>
@@ -367,7 +370,7 @@ export function ImportTab(props: { sessionId?: string }): JSX.Element {
           <Show when={importError()}>{msg => <Alert variant="danger">{msg()}</Alert>}</Show>
 
           <Select
-            label={t('settings.import.import_from')}
+            label={t('common.source')}
             value={source()}
             disabled={importing()}
             options={importSourceOptions.map(opt => {
@@ -385,7 +388,7 @@ export function ImportTab(props: { sessionId?: string }): JSX.Element {
             accept={currentSourceMeta().accept}
             disabled={importing()}
             loading={importing()}
-            label={t('settings.import.import_title')}
+            label={t('settings.import.import_from', { name: currentSourceMeta().fallback })}
             description={t('settings.import.import_description')}
             onFiles={handleFiles}
             onError={msg => setImportError(msg)}
@@ -395,9 +398,9 @@ export function ImportTab(props: { sessionId?: string }): JSX.Element {
             {prog => (
               <div class="space-y-1.5">
                 <div class="flex justify-between text-xs text-text-muted">
-                  <span>{t('settings.import.progress')}</span>
+                  <span>{t('settings.import.progress', { done: prog().done, total: prog().total })}</span>
                   <span class="tabular-nums">
-                    {prog().done} / {prog().total}
+                    {prog().total > 0 ? Math.round((prog().done / prog().total) * 100) : 0}%
                   </span>
                 </div>
                 <div class="h-2 w-full overflow-hidden rounded-full bg-surface-muted">
@@ -446,7 +449,7 @@ export function ImportTab(props: { sessionId?: string }): JSX.Element {
                               </Badge>
                             </div>
                             <p class="text-xs text-text-muted">
-                              {t('settings.import_sessions.created_at')}: {formatShortDate(session.createdAt)}
+                              {t('settings.import_sessions.created_at', { time: formatShortDate(session.createdAt) })}
                             </p>
                           </div>
 
@@ -504,16 +507,16 @@ export function ImportTab(props: { sessionId?: string }): JSX.Element {
                           </div>
                           <div class="flex flex-wrap gap-3 text-xs text-text-muted tabular-nums">
                             <span>
-                              {t('settings.import_sessions.badges.completed')}: {session.completedBookmarks}
+                              {t('settings.import_sessions.badges.completed', { count: session.completedBookmarks })}
                             </span>
                             <span>
-                              {t('settings.import_sessions.badges.processing')}: {session.processingBookmarks}
+                              {t('settings.import_sessions.badges.processing', { count: session.processingBookmarks })}
                             </span>
                             <span>
-                              {t('settings.import_sessions.badges.pending')}: {session.pendingBookmarks}
+                              {t('settings.import_sessions.badges.pending', { count: session.pendingBookmarks })}
                             </span>
                             <span>
-                              {t('settings.import_sessions.badges.failed')}: {session.failedBookmarks}
+                              {t('settings.import_sessions.badges.failed', { count: session.failedBookmarks })}
                             </span>
                           </div>
                         </div>
@@ -530,7 +533,7 @@ export function ImportTab(props: { sessionId?: string }): JSX.Element {
           open={deleteTarget() !== null}
           onOpenChange={open => !open && setDeleteTarget(null)}
           title={t('settings.import_sessions.delete_dialog_title')}
-          description={t('settings.import_sessions.delete_dialog_description')}
+          description={t('settings.import_sessions.delete_dialog_description', { name: deleteTarget()?.name ?? '' })}
           confirmLabel={t('actions.delete')}
           destructive
           onConfirm={handleConfirmDeleteSession}

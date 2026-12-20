@@ -44,7 +44,7 @@ function jsonRes(body: unknown, status = 200): Response {
   })
 }
 
-function createSettingsFetchMock() {
+function createSettingsFetchMock(settingsOverrides: Record<string, unknown> = {}) {
   const calls: { method: string; url: string; body?: unknown }[] = []
 
   const handlers: Record<string, (body: unknown) => Response> = {
@@ -64,6 +64,7 @@ function createSettingsFetchMock() {
         tagStyle: 'as-generated',
         curatedTagIds: null,
         inferredTagLang: null,
+        ...settingsOverrides,
       }),
     'PATCH /api/v1/users/me/profile': () => new Response(null, { status: 204 }),
     'PATCH /api/v1/users/me/settings': () => new Response(null, { status: 204 }),
@@ -360,5 +361,45 @@ describe('web settings workspace', () => {
         calls.some(c => c.method === 'GET' && c.url.includes('/api/v1/assets') && c.url.includes('sortBy=newest')),
       ).toBe(true)
     })
+  })
+
+  it('selects backend defaults for bookmark click action and UTC timezone on preferences tab', async () => {
+    const { calls } = createSettingsFetchMock({
+      bookmarkClickAction: 'expand_bookmark_preview',
+      archiveDisplayBehaviour: 'show',
+      timezone: 'UTC',
+    })
+    renderSettings('/settings/preferences')
+
+    const clickActionSelect = await screen.findByLabelText<HTMLSelectElement>('Bookmark click action')
+    const timezoneSelect = screen.getByLabelText<HTMLSelectElement>('Timezone')
+    await waitFor(() => {
+      expect(clickActionSelect.value).toBe('expand_bookmark_preview')
+      expect(timezoneSelect.value).toBe('UTC')
+    })
+
+    fireEvent.change(clickActionSelect, { target: { value: 'open_original_link' } })
+    await waitFor(() => {
+      expect(
+        calls.some(
+          c =>
+            c.method === 'PATCH' &&
+            c.url === '/api/v1/users/me/settings' &&
+            (c.body as { bookmarkClickAction?: string })?.bookmarkClickAction === 'open_original_link',
+        ),
+      ).toBe(true)
+    })
+  })
+
+  it('interpolates import labels and session metadata without raw placeholders', async () => {
+    createSettingsFetchMock()
+    renderSettings('/settings/import')
+
+    await screen.findByText('Chrome Export')
+    expect(screen.getByLabelText('Source')).toBeTruthy()
+    expect(screen.getByText('Import from Browser HTML')).toBeTruthy()
+    expect(screen.getByText('5 completed')).toBeTruthy()
+    expect(screen.getByText(/^Created /)).toBeTruthy()
+    expect(document.body.textContent).not.toContain('{{')
   })
 })

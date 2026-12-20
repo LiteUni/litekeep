@@ -381,7 +381,7 @@ export function ApiKeysTab(): JSX.Element {
         open={deleteTarget() !== null}
         onOpenChange={open => !open && setDeleteTarget(null)}
         title={t('settings.api_keys.delete_title')}
-        description={t('settings.api_keys.delete_description')}
+        description={t('settings.api_keys.delete_description', { name: deleteTarget()?.name ?? '' })}
         confirmLabel={t('actions.delete')}
         destructive
         onConfirm={handleConfirmDelete}

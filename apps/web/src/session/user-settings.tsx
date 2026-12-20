@@ -10,7 +10,7 @@ import { useAuthSession } from './auth-session'
 import { localSettings } from './local-settings'
 
 const DEFAULT_USER_SETTINGS: ZUserSettings = {
-  bookmarkClickAction: 'open_original_link',
+  bookmarkClickAction: 'expand_bookmark_preview',
   archiveDisplayBehaviour: 'show',
   timezone: 'UTC',
   backupsEnabled: false,

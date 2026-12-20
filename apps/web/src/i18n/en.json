@@ -698,6 +698,7 @@
       "edit_rule": "Edit rule",
       "save_rule": "Save rule",
       "delete_rule": "Delete rule",
+      "rule_enabled": "Rule enabled",
       "rule_enabled_toggle": "Enable rule {{name}}",
       "delete_rule_confirmation": "Delete this rule? This can't be undone.",
       "whenever": "Whenever ...",
@@ -1536,6 +1537,7 @@
     }
   },
   "toasts": {
+    "bookmark_already_exists": "Bookmark already saved",
     "highlights": {
       "updated": "Highlight updated",
       "deleted": "Highlight deleted",

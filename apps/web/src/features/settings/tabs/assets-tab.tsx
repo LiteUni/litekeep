@@ -75,7 +75,10 @@ export function AssetsTab(): JSX.Element {
                 <Show when={storage().storageQuota !== null}> / {formatBytes(storage().storageQuota!)}</Show>
               </span>
               <span class="text-xs text-text-muted">
-                {t('settings.manage_assets.total', { count: storage().totalAssets })}
+                {t('settings.manage_assets.total', {
+                  count: storage().totalAssets,
+                  size: formatBytes(storage().totalAssetSize),
+                })}
               </span>
             </div>
             <Show when={quotaPercent() !== null}>
@@ -117,7 +120,10 @@ export function AssetsTab(): JSX.Element {
             <Show when={firstPage()}>
               {meta => (
                 <p class="text-xs text-text-muted">
-                  {t('settings.manage_assets.total', { count: meta().totalCount })} ({formatBytes(meta().totalSize)})
+                  {t('settings.manage_assets.total', {
+                    count: meta().totalCount,
+                    size: formatBytes(meta().totalSize),
+                  })}
                 </p>
               )}
             </Show>
