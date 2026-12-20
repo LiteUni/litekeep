@@ -6,10 +6,8 @@ import type {
 } from '@liteuni/litekeep-shared/schemas/problem-reports'
 import { getServerConfig } from '@liteuni/litekeep-shared/config'
 import { escapeHtml } from '@liteuni/litekeep-shared/utils/html-utils'
-import { bytesToBase64 } from '../auth/crypto'
-
-const textEncoder = new TextEncoder()
-const defaultResendApiUrl = 'https://api.resend.com/emails'
+import { createMimeMessage, Mailbox } from 'mimetext/browser'
+import { Resend } from 'resend'
 
 export interface EmailMessageInput {
   from: string
@@ -24,58 +22,17 @@ function sanitizeHeaderValue(value: string): string {
   return value.replace(/[\r\n]+/g, ' ').trim()
 }
 
-function encodeHeaderWord(value: string): string {
-  const sanitized = sanitizeHeaderValue(value)
-  if (/^[\x20-\x7E]*$/.test(sanitized)) {
-    return sanitized
-  }
-  return `=?UTF-8?B?${bytesToBase64(textEncoder.encode(sanitized))}?=`
-}
-
-function wrapBase64Lines(value: string): string {
-  const lines: string[] = []
-  for (let i = 0; i < value.length; i += 76) {
-    lines.push(value.slice(i, i + 76))
-  }
-  return lines.join('\r\n')
-}
-
 export function buildMimeMessage(message: EmailMessageInput): string {
-  const boundary = `litekeep-${globalThis.crypto.randomUUID().replaceAll('-', '')}`
-  const headers = [
-    `From: ${sanitizeHeaderValue(message.from)}`,
-    `To: ${sanitizeHeaderValue(message.to)}`,
-    ...(message.replyTo !== undefined && message.replyTo.length > 0
-      ? [`Reply-To: ${sanitizeHeaderValue(message.replyTo)}`]
-      : []),
-    `Subject: ${encodeHeaderWord(message.subject)}`,
-    `Date: ${new Date().toUTCString()}`,
-    `Message-ID: <${globalThis.crypto.randomUUID()}@litekeep>`,
-    'MIME-Version: 1.0',
-    `Content-Type: multipart/alternative; boundary="${boundary}"`,
-  ]
-
-  const textBody = wrapBase64Lines(bytesToBase64(textEncoder.encode(message.text)))
-  const htmlBody = wrapBase64Lines(bytesToBase64(textEncoder.encode(message.html)))
-
-  return [
-    ...headers,
-    '',
-    `--${boundary}`,
-    'Content-Type: text/plain; charset=UTF-8',
-    'Content-Transfer-Encoding: base64',
-    '',
-    textBody,
-    '',
-    `--${boundary}`,
-    'Content-Type: text/html; charset=UTF-8',
-    'Content-Transfer-Encoding: base64',
-    '',
-    htmlBody,
-    '',
-    `--${boundary}--`,
-    '',
-  ].join('\r\n')
+  const mime = createMimeMessage()
+  mime.setSender(sanitizeHeaderValue(message.from))
+  mime.setRecipient(sanitizeHeaderValue(message.to))
+  if (message.replyTo !== undefined && message.replyTo.length > 0) {
+    mime.setHeader('Reply-To', new Mailbox(sanitizeHeaderValue(message.replyTo)))
+  }
+  mime.setSubject(sanitizeHeaderValue(message.subject))
+  mime.addMessage({ contentType: 'text/plain', data: message.text })
+  mime.addMessage({ contentType: 'text/html', data: message.html })
+  return mime.asRaw()
 }
 
 export function isEmailConfigured(env: LitekeepEnv): boolean {
@@ -109,29 +66,43 @@ export async function sendEmail(env: LitekeepEnv, message: Omit<EmailMessageInpu
     return false
   }
 
-  const endpoint = config.email.apiUrl ?? defaultResendApiUrl
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-  }
-  if (hasResendKey) {
-    headers.Authorization = `Bearer ${config.email.resendApiKey}`
+  if (hasApiUrl) {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+    }
+    if (hasResendKey) {
+      headers.Authorization = `Bearer ${config.email.resendApiKey}`
+    }
+    const response = await fetch(config.email.apiUrl!, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        from,
+        to: [message.to],
+        reply_to: message.replyTo,
+        subject: message.subject,
+        html: message.html,
+        text: message.text,
+      }),
+    })
+    if (!response.ok) {
+      const body = await response.text().catch(() => '')
+      throw new Error(`Email API request failed (${response.status}): ${body}`)
+    }
+    return true
   }
 
-  const response = await fetch(endpoint, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({
-      from,
-      to: [message.to],
-      reply_to: message.replyTo,
-      subject: message.subject,
-      html: message.html,
-      text: message.text,
-    }),
+  const resend = new Resend(config.email.resendApiKey)
+  const { error } = await resend.emails.send({
+    from,
+    to: [message.to],
+    replyTo: message.replyTo,
+    subject: message.subject,
+    html: message.html,
+    text: message.text,
   })
-  if (!response.ok) {
-    const body = await response.text().catch(() => '')
-    throw new Error(`Email API request failed (${response.status}): ${body}`)
+  if (error !== null) {
+    throw new Error(`Resend API request failed (${error.statusCode ?? 'unknown'}): ${error.message}`)
   }
   return true
 }

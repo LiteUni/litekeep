@@ -103,7 +103,7 @@ describe('bookmark search modes (D1 FTS5 + Vectorize RRF)', () => {
       text: 'Completely different entry',
     })
 
-    await indexBookmarkFts(ctx.env.DB, {
+    await indexBookmarkFts(ctx.env, {
       id: punct.id,
       userId: ctx.user.id,
       title: 'Edge runtime notes',
@@ -131,14 +131,14 @@ describe('bookmark search modes (D1 FTS5 + Vectorize RRF)', () => {
     const b3 = await bookmarksService.createBookmark(ctx, { type: BookmarkTypes.TEXT, text: 'semantic only' })
 
     await Promise.all([
-      indexBookmarkFts(ctx.env.DB, {
+      indexBookmarkFts(ctx.env, {
         id: b1.id,
         userId: ctx.user.id,
         title: 'alpha shared',
         content: 'alpha',
         tags: [],
       }),
-      indexBookmarkFts(ctx.env.DB, { id: b2.id, userId: ctx.user.id, title: 'alpha', content: '', tags: [] }),
+      indexBookmarkFts(ctx.env, { id: b2.id, userId: ctx.user.id, title: 'alpha', content: '', tags: [] }),
     ])
 
     const { vectorize, query } = createVectorizeSpy([
@@ -167,7 +167,7 @@ describe('bookmark search modes (D1 FTS5 + Vectorize RRF)', () => {
   it<CustomTestContext>('degrades hybrid search to D1 FTS5 when Vectorize is unbound or fails', async ({ ctxFor }) => {
     const ctx = ctxFor(0)
     const b1 = await bookmarksService.createBookmark(ctx, { type: BookmarkTypes.TEXT, text: 'fallback alpha' })
-    await indexBookmarkFts(ctx.env.DB, { id: b1.id, userId: ctx.user.id, title: 'fallback alpha', tags: [] })
+    await indexBookmarkFts(ctx.env, { id: b1.id, userId: ctx.user.id, title: 'fallback alpha', tags: [] })
 
     const unbound = await bookmarksService.searchBookmarks(ctx, {
       text: 'alpha',

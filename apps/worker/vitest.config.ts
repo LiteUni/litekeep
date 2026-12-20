@@ -31,7 +31,16 @@ async function buildPrebundleAliases() {
   mkdirSync(outDir, { recursive: true })
   const re2Shim = path.join(import.meta.dirname, 'src/shims/re2.ts')
 
-  const aliases: { find: RegExp; replacement: string }[] = [{ find: /^re2$/, replacement: re2Shim }]
+  const aliases: { find: RegExp; replacement: string }[] = [
+    { find: /^re2$/, replacement: re2Shim },
+    {
+      find: /^@qdrant\/js-client-rest$/,
+      replacement: path.join(
+        import.meta.dirname,
+        '../../packages/core/node_modules/@qdrant/js-client-rest/dist/browser/index.js',
+      ),
+    },
+  ]
   await Promise.all(
     prebundledPackages.map(async ({ specifier, file, mode }) => {
       const outfile = path.join(outDir, file)

@@ -3,6 +3,7 @@ import type { EnqueueOptions } from '@liteuni/litekeep-shared/queueing'
 import { zRuleEngineEventSchema } from '@liteuni/litekeep-shared/schemas/rules'
 import { zWebhookEventSchema } from '@liteuni/litekeep-shared/schemas/webhooks'
 import { z } from 'zod'
+import { resolveQueue } from './http-queue'
 
 export const maxQueueDelaySeconds = 43_200
 
@@ -202,7 +203,7 @@ export async function sendQueueEnvelope(
   opts?: EnqueueOptions,
 ): Promise<void> {
   const delaySeconds = clampQueueDelaySeconds(opts?.delayMs)
-  await env.QUEUE.send(envelope, delaySeconds !== undefined ? { delaySeconds } : undefined)
+  await resolveQueue(env).send(envelope, delaySeconds !== undefined ? { delaySeconds } : undefined)
 }
 
 function createLogicalQueue<N extends QueueName, T>(name: N): LogicalQueue<N, T> {

@@ -1,5 +1,6 @@
 import type { ZTagStyle } from '../schemas/users'
 import type { PromptMessages } from './prompts'
+import { countTokens, decode, encodeGenerator } from 'gpt-tokenizer'
 import {
   buildSummaryMessagesUntruncated,
   constructSummaryPrompt,
@@ -8,45 +9,64 @@ import {
   preprocessContent,
 } from './prompts'
 
-function estimateTokens(asciiChars: number, nonAsciiCodePoints: number): number {
-  return Math.ceil(asciiChars / 3.5 + nonAsciiCodePoints * 1.5)
+const tokenizerOptions = { disallowedSpecial: new Set<string>() }
+const truncateChunkSize = 4096
+
+function countPromptTokens(text: string): number {
+  return countTokens(text, tokenizerOptions)
 }
 
-function countEstimatedTokens(text: string): number {
-  let asciiChars = 0
-  let nonAsciiCodePoints = 0
-  for (const ch of text) {
-    const codePoint = ch.codePointAt(0)
-    if (codePoint !== undefined && codePoint <= 127) {
-      asciiChars += 1
-    } else {
-      nonAsciiCodePoints += 1
+function sliceWellFormedChunk(text: string, start: number, targetEnd: number): { slice: string; nextOffset: number } {
+  let end = Math.min(text.length, targetEnd)
+  if (end < text.length) {
+    const lastCodeUnit = text.charCodeAt(end - 1)
+    // oxlint-disable-next-line unicorn/number-literal-case -- oxfmt enforces lowercase hex
+    if (lastCodeUnit >= 0xd800 && lastCodeUnit <= 0xdbff) {
+      end += 1
     }
   }
-  return estimateTokens(asciiChars, nonAsciiCodePoints)
+  return { slice: text.slice(start, end), nextOffset: end }
+}
+
+function appendChunkTokens(slice: string, tokens: number[], maxTokens: number): void {
+  for (const chunk of encodeGenerator(slice, tokenizerOptions)) {
+    const remaining = maxTokens - tokens.length
+    if (remaining <= 0) {
+      return
+    }
+    tokens.push(...(chunk.length > remaining ? chunk.slice(0, remaining) : chunk))
+  }
+}
+
+function decodeValidPrefix(tokens: number[], consumedText: string): string {
+  while (tokens.length > 0) {
+    const candidate = decode(tokens)
+    if (consumedText.startsWith(candidate)) {
+      return candidate
+    }
+    tokens.pop()
+  }
+  return ''
 }
 
 function truncateContent(content: string, maxTokens: number): string {
-  if (maxTokens <= 0) {
+  if (maxTokens <= 0 || content.length === 0) {
     return ''
   }
-  let asciiChars = 0
-  let nonAsciiCodePoints = 0
-  let endOffset = 0
-  // Iterate by Unicode code point so surrogate pairs are never split and leading BOM stays intact
-  for (const ch of content) {
-    const codePoint = ch.codePointAt(0)
-    if (codePoint !== undefined && codePoint <= 127) {
-      asciiChars += 1
-    } else {
-      nonAsciiCodePoints += 1
-    }
-    if (estimateTokens(asciiChars, nonAsciiCodePoints) > maxTokens) {
-      break
-    }
-    endOffset += ch.length
+  const tokens: number[] = []
+  let offset = 0
+  let consumedText = ''
+  // Encode bounded slices so huge inputs stop early within the Workers CPU budget
+  while (offset < content.length && tokens.length < maxTokens) {
+    const { slice, nextOffset } = sliceWellFormedChunk(content, offset, offset + truncateChunkSize)
+    offset = nextOffset
+    consumedText += slice
+    appendChunkTokens(slice, tokens, maxTokens)
   }
-  return content.slice(0, endOffset)
+  if (offset >= content.length && tokens.length < maxTokens) {
+    return content
+  }
+  return decodeValidPrefix(tokens, consumedText)
 }
 
 export async function buildTextPrompt(
@@ -67,7 +87,7 @@ export async function buildTextPrompt(
     curatedTags,
     potentialRelevantTags,
   )
-  const promptSize = countEstimatedTokens(promptTemplate)
+  const promptSize = countPromptTokens(promptTemplate)
   const truncatedContent = truncateContent(normalized, contextLength - promptSize)
   return constructTextTaggingPrompt(lang, customPrompts, truncatedContent, tagStyle, curatedTags, potentialRelevantTags)
 }
@@ -83,7 +103,7 @@ export async function buildTextTaggingMessages(
 ): Promise<PromptMessages> {
   const normalized = preprocessContent(content)
   const template = constructTextTaggingMessages(lang, customPrompts, '', tagStyle, curatedTags, potentialRelevantTags)
-  const promptSize = countEstimatedTokens(template.system) + countEstimatedTokens(template.user)
+  const promptSize = countPromptTokens(template.system) + countPromptTokens(template.user)
   const truncatedContent = truncateContent(normalized, contextLength - promptSize)
   return constructTextTaggingMessages(
     lang,
@@ -103,7 +123,7 @@ export async function buildSummaryPrompt(
 ): Promise<string> {
   const normalized = preprocessContent(content)
   const promptTemplate = constructSummaryPrompt(lang, customPrompts, '')
-  const promptSize = countEstimatedTokens(promptTemplate)
+  const promptSize = countPromptTokens(promptTemplate)
   const truncatedContent = truncateContent(normalized, contextLength - promptSize)
   return constructSummaryPrompt(lang, customPrompts, truncatedContent)
 }
@@ -116,7 +136,7 @@ export async function buildSummaryMessages(
 ): Promise<PromptMessages> {
   const normalized = preprocessContent(content)
   const template = buildSummaryMessagesUntruncated(lang, customPrompts, '')
-  const promptSize = countEstimatedTokens(template.system) + countEstimatedTokens(template.user)
+  const promptSize = countPromptTokens(template.system) + countPromptTokens(template.user)
   const truncatedContent = truncateContent(normalized, contextLength - promptSize)
   return buildSummaryMessagesUntruncated(lang, customPrompts, truncatedContent)
 }

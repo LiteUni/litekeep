@@ -1,25 +1,17 @@
+import { countTokens } from 'gpt-tokenizer'
 import { describe, expect, it } from 'vitest'
 import { buildImageTaggingMessages, buildOCRMessages, constructSummaryPrompt } from './prompts'
 import { buildSummaryMessages, buildSummaryPrompt, buildTextPrompt, buildTextTaggingMessages } from './prompts.server'
 
 const emptyPrompt = constructSummaryPrompt('english', [], '')
+const tokenizerOptions = { disallowedSpecial: new Set<string>() }
 
-function estimatePromptTokens(text: string): number {
-  let ascii = 0
-  let nonAscii = 0
-  for (const ch of text) {
-    const codePoint = ch.codePointAt(0)
-    if (codePoint !== undefined && codePoint <= 127) {
-      ascii += 1
-    } else {
-      nonAscii += 1
-    }
-  }
-  return Math.ceil(ascii / 3.5 + nonAscii * 1.5)
+function countPromptTokens(text: string): number {
+  return countTokens(text, tokenizerOptions)
 }
 
 async function truncate(content: string, budgetTokens: number): Promise<string> {
-  const prompt = await buildSummaryPrompt('english', [], content, estimatePromptTokens(emptyPrompt) + budgetTokens)
+  const prompt = await buildSummaryPrompt('english', [], content, countPromptTokens(emptyPrompt) + budgetTokens)
   expect(prompt.startsWith(emptyPrompt)).toBe(true)
   return prompt.slice(emptyPrompt.length)
 }
@@ -38,19 +30,19 @@ describe('prompts.server', () => {
     expect(await truncate(content, 200)).toBe(content)
   })
 
-  it('truncates long English content conservatively to fit the budget', async () => {
+  it('truncates long English content to fit the token budget', async () => {
     const content = englishSample.repeat(50)
     const kept = await truncate(content, 50)
     expect(content.startsWith(kept)).toBe(true)
+    expect(countPromptTokens(kept)).toBeLessThanOrEqual(50)
     expect(kept.length).toBeGreaterThan(150)
-    expect(kept.length).toBeLessThanOrEqual(175)
   })
 
   it('truncates content of the tagging prompt without cutting the closing tag', async () => {
     const prompt = await buildTextPrompt('english', [], englishSample.repeat(200), 1024, 'as-generated')
     expect(prompt).toContain(englishSample)
     expect(prompt).toContain('</TEXT_CONTENT>')
-    expect(estimatePromptTokens(prompt)).toBeLessThanOrEqual(1024 + 1)
+    expect(countPromptTokens(prompt)).toBeLessThanOrEqual(1024 + 1)
   })
 
   it('collapses runs of 10 or more identical whitespace characters', async () => {
@@ -153,8 +145,8 @@ describe('cache-ordered PromptMessages builders', () => {
       first.system.indexOf('Output language: english'),
     )
     expect(first.user).toBe('<CONTENT>\nContent A\n</CONTENT>')
-    expect(estimatePromptTokens(first.system)).toBeGreaterThan(64)
-    expect(estimatePromptTokens(ocr.system)).toBeGreaterThan(64)
+    expect(countPromptTokens(first.system)).toBeGreaterThan(64)
+    expect(countPromptTokens(ocr.system)).toBeGreaterThan(64)
     expect(ocr.user).toBe('Transcribe all legible text from the attached image.')
   })
 })

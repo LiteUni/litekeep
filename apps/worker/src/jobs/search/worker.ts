@@ -21,12 +21,12 @@ export async function runSearchIndexingJob(
   const request = zSearchIndexingRequestSchema.parse(rawPayload)
 
   if (request.type === 'delete_user') {
-    await deleteUserFts(env.DB, request.userId)
+    await deleteUserFts(env, request.userId)
     return
   }
 
   if (request.type === 'delete') {
-    await deleteBookmarkFts(env.DB, request.bookmarkId, request.userId)
+    await deleteBookmarkFts(env, request.bookmarkId, request.userId)
     return
   }
 
@@ -76,13 +76,13 @@ export async function runSearchIndexingJob(
     tags: bookmark.tagsOnBookmarks.map(t => t.tag.name),
   }
 
-  await indexBookmarkFts(env.DB, document)
+  await indexBookmarkFts(env, document)
 
   const stillExists = await db.query.bookmarks.findFirst({
     where: eq(bookmarks.id, bookmark.id),
     columns: { id: true },
   })
   if (!stillExists) {
-    await deleteBookmarkFts(env.DB, bookmark.id, bookmark.userId)
+    await deleteBookmarkFts(env, bookmark.id, bookmark.userId)
   }
 }

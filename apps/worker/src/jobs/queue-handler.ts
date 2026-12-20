@@ -25,7 +25,7 @@ export async function dispatchQueueEnvelope(
   options: { attempt?: number; maxRetries?: number } = {},
 ): Promise<void> {
   const envelope = parseQueueEnvelope(rawEnvelope)
-  const db = createDb(env.DB as D1Database)
+  const db = createDb(env)
   const attempt = options.attempt ?? 0
   const maxRetries = options.maxRetries ?? defaultMaxRetries
 

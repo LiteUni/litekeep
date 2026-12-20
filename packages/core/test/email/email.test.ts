@@ -11,14 +11,16 @@ describe('email module', () => {
     const mime = buildMimeMessage({
       from: 'sender@example.com',
       to: 'dest@example.com\r\nBcc: evil@example.com',
+      replyTo: 'reply@example.com',
       subject: 'Hello café',
       text: 'plain text',
       html: '<p>html</p>',
     })
 
-    expect(mime).toContain('From: sender@example.com\r\n')
-    expect(mime).toContain('To: dest@example.com Bcc: evil@example.com\r\n')
-    expect(mime).toContain('Subject: =?UTF-8?B?')
+    expect(mime).toContain('From: <sender@example.com>\r\n')
+    expect(mime).toContain('To: <dest@example.com Bcc: evil@example.com>\r\n')
+    expect(mime).toContain('Reply-To: <reply@example.com>\r\n')
+    expect(mime).toContain('Subject: =?utf-8?B?')
     expect(mime).toContain('MIME-Version: 1.0\r\n')
     expect(mime).toContain('Content-Type: text/plain; charset=UTF-8\r\n')
     expect(mime).toContain('Content-Type: text/html; charset=UTF-8\r\n')
@@ -30,8 +32,10 @@ describe('email module', () => {
     expect(await sendEmail(env, { to: 'a@example.com', subject: 's', text: 't', html: '<p>h</p>' })).toBe(false)
   })
 
-  it('sends via Resend-compatible HTTP fetch when configured', async () => {
-    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('{}', { status: 200 }))
+  it('sends via Resend SDK when RESEND_API_KEY is configured without EMAIL_API_URL', async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(new Response(JSON.stringify({ id: 'email-1' }), { status: 200 }))
     const env = createTestEnv({
       EMAIL_FROM: 'noreply@example.com',
       RESEND_API_KEY: 're_test',
@@ -49,6 +53,43 @@ describe('email module', () => {
     const [url, init] = fetchSpy.mock.calls[0]
     expect(url).toBe('https://api.resend.com/emails')
     expect(init?.method).toBe('POST')
-    expect((init?.headers as Record<string, string>).Authorization).toBe('Bearer re_test')
+    expect(new Headers(init?.headers).get('authorization')).toBe('Bearer re_test')
+  })
+
+  it('throws on Resend API error responses', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify({ name: 'validation_error', message: 'Invalid from', statusCode: 422 }), {
+        status: 422,
+      }),
+    )
+    const env = createTestEnv({
+      EMAIL_FROM: 'bad@example.com',
+      RESEND_API_KEY: 're_test',
+    })
+
+    await expect(
+      sendEmail(env, { to: 'user@example.com', subject: 'Test', text: 'hello', html: '<p>hi</p>' }),
+    ).rejects.toThrow('Resend API request failed (422): Invalid from')
+  })
+
+  it('sends via custom EMAIL_API_URL when configured', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('{}', { status: 200 }))
+    const env = createTestEnv({
+      EMAIL_FROM: 'noreply@example.com',
+      EMAIL_API_URL: 'https://mail.example.com/send',
+      RESEND_API_KEY: 'custom-token',
+    })
+
+    const sent = await sendEmail(env, {
+      to: 'user@example.com',
+      subject: 'Custom',
+      text: 'hello',
+      html: '<p>hello</p>',
+    })
+    expect(sent).toBe(true)
+    const [url, init] = fetchSpy.mock.calls[0]
+    expect(url).toBe('https://mail.example.com/send')
+    expect(init?.method).toBe('POST')
+    expect(new Headers(init?.headers).get('authorization')).toBe('Bearer custom-token')
   })
 })

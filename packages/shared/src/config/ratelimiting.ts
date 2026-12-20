@@ -1,3 +1,7 @@
+import type { HttpRateLimiterConfig } from './providers'
+import { Ratelimit } from '@upstash/ratelimit'
+import { Redis } from '@upstash/redis/cloudflare'
+
 export interface RateLimitConfig {
   name: string
   windowMs: number
@@ -5,6 +9,32 @@ export interface RateLimitConfig {
 }
 
 export type RateLimitResult = { allowed: true } | { allowed: false; resetInSeconds: number }
+
+export async function checkRedisRateLimit(
+  limiter: HttpRateLimiterConfig,
+  config: RateLimitConfig,
+  key: string,
+): Promise<RateLimitResult> {
+  const redis = new Redis({
+    url: limiter.endpointUrl,
+    token: limiter.token ?? '',
+    enableTelemetry: false,
+  })
+  const ratelimit = new Ratelimit({
+    redis,
+    limiter: Ratelimit.fixedWindow(config.maxRequests, `${config.windowMs} ms`),
+    prefix: `litekeep:rl:${config.name}`,
+    ephemeralCache: false,
+    analytics: false,
+    enableTelemetry: false,
+  })
+  const { success, reset } = await ratelimit.limit(key)
+  if (!success) {
+    const resetInSeconds = Math.max(1, Math.ceil((reset - Date.now()) / 1000))
+    return { allowed: false, resetInSeconds }
+  }
+  return { allowed: true }
+}
 
 export interface RateLimitClient {
   checkRateLimit: (config: RateLimitConfig, key: string) => RateLimitResult | Promise<RateLimitResult>

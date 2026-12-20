@@ -24,7 +24,7 @@ export interface ContextMiddlewareOptions {
 
 /** Resolves per-request D1, Better Auth, and Bearer API key into a Core RequestContext */
 export function createContextMiddleware(options: ContextMiddlewareOptions = {}) {
-  const resolveDb = options.createDb ?? (env => createDb(env.DB as D1Database))
+  const resolveDb = options.createDb ?? (env => createDb(env))
   const resolveAuth = options.createAuth ?? defaultCreateAuth
 
   return createMiddleware<{ Bindings: LitekeepEnv; Variables: ServerVariables }>(async (c, next) => {

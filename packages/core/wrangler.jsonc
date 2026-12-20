@@ -2,6 +2,9 @@
   "name": "litekeep-core-tests",
   "compatibility_date": "2026-04-01",
   "compatibility_flags": ["nodejs_compat"],
+  "alias": {
+    "@qdrant/js-client-rest": "./node_modules/@qdrant/js-client-rest/dist/browser/index.js",
+  },
   "d1_databases": [
     {
       "binding": "DB",

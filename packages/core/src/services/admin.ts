@@ -1,6 +1,14 @@
 import type { AuthedContext } from '../context/context'
 import { assets, bookmarkAssets, bookmarkLinks, bookmarks, sessions, users } from '@liteuni/litekeep-db/schema'
-import { discoverCdpWebSocketTarget, getServerConfig, resolveBrowserConfig } from '@liteuni/litekeep-shared/config'
+import {
+  discoverCdpWebSocketTarget,
+  getServerConfig,
+  resolveBrowserConfig,
+  resolveDatabaseConfig,
+  resolveQueueConfig,
+  resolveStorageConfig,
+  resolveVectorStoreConfig,
+} from '@liteuni/litekeep-shared/config'
 import logger from '@liteuni/litekeep-shared/logger'
 import {
   resetPasswordSchema,
@@ -92,13 +100,17 @@ function formatConnectionError(error: unknown): string {
 }
 
 async function checkSearchConnection(ctx: AuthedContext): Promise<ConnectionStatus> {
+  const databaseConfig = resolveDatabaseConfig(ctx.env)
+  if (databaseConfig === null) {
+    return { configured: false, connected: false }
+  }
   const status: ConnectionStatus = {
     configured: true,
     connected: false,
-    pluginName: 'Cloudflare D1 FTS5',
+    pluginName: databaseConfig.kind === 'libsql' ? 'Turso / libSQL FTS5' : 'Cloudflare D1 FTS5',
   }
   try {
-    await checkFtsHealth(ctx.env.DB)
+    await checkFtsHealth(ctx.env)
     status.connected = true
   } catch (error) {
     status.error = formatConnectionError(error)
@@ -107,13 +119,13 @@ async function checkSearchConnection(ctx: AuthedContext): Promise<ConnectionStat
 }
 
 async function checkVectorStoreConnection(ctx: AuthedContext): Promise<ConnectionStatus> {
-  const configured = ctx.env.VECTORIZE !== undefined
+  const vectorStoreConfig = resolveVectorStoreConfig(ctx.env)
   const status: ConnectionStatus = {
-    configured,
+    configured: vectorStoreConfig !== null,
     connected: false,
-    pluginName: 'Cloudflare Vectorize',
+    pluginName: vectorStoreConfig?.providerName ?? 'Cloudflare Vectorize',
   }
-  if (!configured) {
+  if (vectorStoreConfig === null) {
     return status
   }
   try {
@@ -158,20 +170,20 @@ async function checkBrowserConnection(ctx: AuthedContext): Promise<ConnectionSta
 }
 
 function checkQueueConnection(ctx: AuthedContext): ConnectionStatus {
-  const configured = ctx.env.QUEUE !== undefined
+  const queueConfig = resolveQueueConfig(ctx.env)
   return {
-    configured,
-    connected: configured,
-    pluginName: 'Cloudflare Queues',
+    configured: queueConfig !== null,
+    connected: queueConfig !== null,
+    pluginName: queueConfig?.providerName ?? 'Cloudflare Queues',
   }
 }
 
 function checkStorageConnection(ctx: AuthedContext): ConnectionStatus {
-  const configured = ctx.env.ASSETS_BUCKET !== undefined
+  const storageConfig = resolveStorageConfig(ctx.env)
   return {
-    configured,
-    connected: configured,
-    pluginName: 'Cloudflare R2',
+    configured: storageConfig !== null,
+    connected: storageConfig !== null,
+    pluginName: storageConfig?.providerName ?? 'Cloudflare R2',
   }
 }
 
@@ -325,7 +337,7 @@ export const adminService = {
     const input = parseInput(zReindexAllBookmarksInputSchema, rawInput)
 
     if (input?.modifiedWithinSeconds === undefined) {
-      await clearAllFts(ctx.env.DB)
+      await clearAllFts(ctx.env)
     }
     const bookmarkIds = await ctx.db
       .select({ id: bookmarks.id })

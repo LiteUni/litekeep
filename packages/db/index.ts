@@ -1,5 +1,6 @@
-export { createDb } from './drizzle'
+export { createDb, isDatabaseBinding, resolveDatabase } from './drizzle'
 export type { DB } from './drizzle'
+export { createLibsqlDatabase } from './libsql'
 export * as schema from './schema'
 export {
   aliasTable,

@@ -28,3 +28,4 @@ export {
 export { optimizeBannerImage } from './banner-images'
 export { QuotaApproved, QuotaService, StorageQuotaError } from './quota'
 export type { BookmarkQuotaCheckResult } from './quota'
+export { createS3Bucket, resolveAssetsBucket } from './s3-bucket'

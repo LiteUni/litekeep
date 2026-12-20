@@ -1,3 +1,4 @@
+export { createHttpQueue, resolveQueue, verifyQueueWebhookSecret } from './http-queue'
 export {
   AdminMaintenanceQueue,
   AssetPreprocessingQueue,

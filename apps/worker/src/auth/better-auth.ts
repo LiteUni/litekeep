@@ -3,6 +3,7 @@ import type { LitekeepEnv, ServerConfig } from '@liteuni/litekeep-shared/config'
 import type { RateLimitConfig } from '@liteuni/litekeep-shared/ratelimiting'
 import type { GenericOAuthConfig } from 'better-auth/plugins'
 import {
+  checkRateLimit,
   hasPassword,
   hashPassword,
   isEmailConfigured,
@@ -12,7 +13,7 @@ import {
   verifyPasswordHash,
 } from '@liteuni/litekeep-core'
 import { accounts, sessions, users, verificationTokens } from '@liteuni/litekeep-db/schema'
-import { getServerConfig } from '@liteuni/litekeep-shared/config'
+import { getServerConfig, isRateLimiterConfigured } from '@liteuni/litekeep-shared/config'
 import logger from '@liteuni/litekeep-shared/logger'
 import { getReadOnlyModeError } from '@liteuni/litekeep-shared/read-only-mode'
 import { PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH, zUserNameSchema } from '@liteuni/litekeep-shared/schemas/users'
@@ -25,7 +26,6 @@ import { genericOAuth } from 'better-auth/plugins'
 import { count } from 'drizzle-orm'
 import { z } from 'zod'
 import { buildTrustedProxies, getClientIp } from '../middlewares/client-ip'
-import { checkRateLimit } from '../utils/rate-limit'
 
 const customOauthProviderId = 'custom'
 const defaultDisplayName = 'User'
@@ -149,7 +149,7 @@ async function checkAuthRateLimit(
   ip: string | null,
   email: string | undefined,
 ) {
-  if (!config.rateLimiting.enabled || !env.RATE_LIMITER) {
+  if (!config.rateLimiting.enabled || !isRateLimiterConfigured(env)) {
     return
   }
   const checks: [RateLimitConfig, string][] = []

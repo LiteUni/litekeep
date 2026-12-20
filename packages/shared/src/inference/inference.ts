@@ -1,5 +1,9 @@
 import type { ServerConfig } from '../config/config'
 import type { LitekeepEnv, WorkersAiBinding } from '../config/env'
+import type { Message } from '@xsai/shared-chat'
+import { embedMany } from '@xsai/embed'
+import { APICallError, responseJSON } from '@xsai/shared'
+import { chat } from '@xsai/shared-chat'
 import { z } from 'zod'
 import { getServerConfig } from '../config/config'
 import logger from '../config/logger'
@@ -81,6 +85,13 @@ export interface WorkersAiInferenceConfig {
 const defaultOpenAIBaseUrl = 'https://api.openai.com/v1'
 const defaultInferenceOptions: InferenceOptions = { schema: null }
 const remoteOnlyBindingPattern = /needs to be run remotely/i
+const openAIDefaultHeaders: Record<string, string> = {
+  'X-Title': 'LiteKeep',
+  'HTTP-Referer': 'https://github.com/LiteUni/litekeep',
+}
+
+// Wrap globalThis.fetch so detached calls preserve Workers binding and honor test stubs
+const boundFetch: typeof fetch = async (input, init) => globalThis.fetch(input, init)
 
 export function isRemoteOnlyBindingError(error: unknown): boolean {
   if (error === null || error === undefined) {
@@ -231,53 +242,74 @@ function buildAbortSignal(timeoutSec?: number, abortSignal?: AbortSignal): Abort
   return abortSignal ?? timeoutSignal
 }
 
-async function postOpenAIJson(
+function formatOpenAIApiError(error: unknown): unknown {
+  return error instanceof APICallError
+    ? new Error(`OpenAI API request failed (${error.statusCode}): ${error.responseBody ?? ''}`)
+    : error
+}
+
+function shouldRetryWithoutCacheKey(error: unknown, promptCacheKey: string | undefined): error is APICallError {
+  return (
+    error instanceof APICallError &&
+    (error.statusCode === 400 || error.statusCode === 422) &&
+    promptCacheKey !== undefined &&
+    /prompt_cache_key|extra_forbidden/i.test(error.responseBody ?? '')
+  )
+}
+
+function buildCacheKeyRetryRequest<T extends { promptCacheKey?: string; user?: string }>(
+  request: T,
+  errorText: string,
+): Omit<T, 'promptCacheKey' | 'user'> & { user?: string } {
+  const { promptCacheKey: _ignoredCacheKey, user: existingUser, ...withoutCacheKey } = request
+  if (/\buser\b/i.test(errorText) || existingUser === undefined) {
+    return withoutCacheKey
+  }
+  return { ...withoutCacheKey, user: existingUser }
+}
+
+async function postOpenAIChat(
   config: { apiKey: string; baseURL?: string; timeoutSec?: number },
-  path: string,
-  body: Record<string, unknown>,
+  options: {
+    model: string
+    messages: Message[]
+    promptCacheKey?: string
+    user?: string
+    serviceTier?: 'auto' | 'default' | 'flex'
+    maxCompletionTokens?: number
+    maxTokens?: number
+    responseFormat?: ReturnType<typeof mapOpenAIResponseFormat>
+    reasoningEffort?: ReasoningEffort
+  },
   abortSignal?: AbortSignal,
   extraHeaders?: Record<string, string>,
-): Promise<unknown> {
-  const url = `${normalizeBaseUrl(config.baseURL)}${path}`
-  const headers: Record<string, string> = {
-    Authorization: `Bearer ${config.apiKey}`,
-    'Content-Type': 'application/json',
-    'X-Title': 'LiteKeep',
-    'HTTP-Referer': 'https://github.com/LiteUni/litekeep',
-    ...extraHeaders,
+): Promise<ChatCompletionShape> {
+  const { reasoningEffort, ...restOptions } = options
+  const baseRequest = {
+    apiKey: config.apiKey,
+    baseURL: normalizeBaseUrl(config.baseURL),
+    headers: { ...openAIDefaultHeaders, ...extraHeaders },
+    abortSignal: buildAbortSignal(config.timeoutSec, abortSignal),
+    fetch: boundFetch,
+    ...restOptions,
+    // @xsai/shared-chat@0.5.1 omits 'low' from its reasoningEffort union
+    ...(reasoningEffort !== undefined ? { reasoning_effort: reasoningEffort } : {}),
   }
-  const send = async (payload: Record<string, unknown>) =>
-    fetch(url, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(payload),
-      signal: buildAbortSignal(config.timeoutSec, abortSignal),
-    })
+  const send = async (request: Parameters<typeof chat>[0]) => responseJSON<ChatCompletionShape>(await chat(request))
 
-  const response = await send(body)
-  if (response.ok) {
-    return response.json()
-  }
-  const errorText = await response.text().catch(() => '')
-  if (
-    (response.status === 400 || response.status === 422) &&
-    'prompt_cache_key' in body &&
-    /prompt_cache_key|extra_forbidden/i.test(errorText)
-  ) {
-    const { prompt_cache_key: _ignoredCacheKey, user: existingUser, ...withoutCacheKey } = body
-    const retryBody = /\buser\b/i.test(errorText)
-      ? withoutCacheKey
-      : existingUser !== undefined
-        ? { ...withoutCacheKey, user: existingUser }
-        : withoutCacheKey
-    const retryResponse = await send(retryBody)
-    if (retryResponse.ok) {
-      return retryResponse.json()
+  try {
+    return await send(baseRequest)
+  } catch (error) {
+    if (!shouldRetryWithoutCacheKey(error, options.promptCacheKey)) {
+      throw formatOpenAIApiError(error)
     }
-    const retryErrorText = await retryResponse.text().catch(() => '')
-    throw new Error(`OpenAI API request failed (${retryResponse.status}): ${retryErrorText}`)
+    const retryRequest = buildCacheKeyRetryRequest(baseRequest, error.responseBody ?? '')
+    try {
+      return await send(retryRequest)
+    } catch (retryError) {
+      throw formatOpenAIApiError(retryError)
+    }
   }
-  throw new Error(`OpenAI API request failed (${response.status}): ${errorText}`)
 }
 
 interface ChatCompletionShape {
@@ -355,20 +387,25 @@ function extractOpenAIMessageContent(chatCompletion: ChatCompletionShape, opts: 
 
 async function requestOpenAIEmbeddings(config: OpenAIEmbeddingConfig, inputs: string[]): Promise<EmbeddingResponse> {
   const defaults = getServerConfig().embedding
-  const body: Record<string, unknown> = {
-    model: config.textModel ?? defaults.textModel,
-    input: inputs,
-    encoding_format: 'float',
-  }
   const dimensionOverride = config.dimensionOverride ?? defaults.textModelDimensionOverride
-  if (dimensionOverride !== undefined) {
-    body.dimensions = dimensionOverride
+  try {
+    const embedResult = await embedMany({
+      apiKey: config.apiKey,
+      baseURL: normalizeBaseUrl(config.baseURL),
+      headers: openAIDefaultHeaders,
+      abortSignal: buildAbortSignal(config.timeoutSec),
+      fetch: boundFetch,
+      model: config.textModel ?? defaults.textModel,
+      input: inputs,
+      encodingFormat: 'float',
+      ...(dimensionOverride !== undefined ? { dimensions: dimensionOverride } : {}),
+    })
+    validateEmbeddingDimensions(embedResult.embeddings, config.dimensions ?? defaults.dimensions)
+    const usage = parseTokenUsage({ usage: embedResult.usage })
+    return { embeddings: embedResult.embeddings, ...usage }
+  } catch (error) {
+    throw formatOpenAIApiError(error)
   }
-  const embedResponse = await postOpenAIJson(config, '/embeddings', body)
-  const embeddings = parseEmbeddingResponse(embedResponse)
-  validateEmbeddingDimensions(embeddings, config.dimensions ?? defaults.dimensions)
-  const usage = parseTokenUsage(embedResponse)
-  return { embeddings, ...usage }
 }
 
 function extractWorkersAiText(result: unknown): string {
@@ -480,31 +517,29 @@ export class OpenAIInferenceClient implements InferenceClient {
     const responseFormat = mapOpenAIResponseFormat(optsWithDefaults.schema, this.config.outputSchema)
     const hasSystemPrompt = optsWithDefaults.systemPrompt !== undefined && optsWithDefaults.systemPrompt !== ''
     const hasCacheKey = optsWithDefaults.cacheKey !== undefined && optsWithDefaults.cacheKey !== ''
-    const messages = hasSystemPrompt
+    const messages: Message[] = hasSystemPrompt
       ? [
-          { role: 'system', content: optsWithDefaults.systemPrompt },
+          { role: 'system', content: optsWithDefaults.systemPrompt! },
           { role: 'user', content: prompt },
         ]
       : [{ role: 'user', content: prompt }]
-    const body: Record<string, unknown> = {
-      model: this.config.textModel,
-      messages,
-      ...(hasCacheKey ? { prompt_cache_key: optsWithDefaults.cacheKey, user: optsWithDefaults.cacheKey } : {}),
-      ...(this.config.serviceTier ? { service_tier: this.config.serviceTier } : {}),
-      ...(this.config.useMaxCompletionTokens
-        ? { max_completion_tokens: this.config.maxOutputTokens }
-        : { max_tokens: this.config.maxOutputTokens }),
-      ...(responseFormat ? { response_format: responseFormat } : {}),
-      ...(this.config.reasoningEffort !== undefined ? { reasoning_effort: this.config.reasoningEffort } : {}),
-    }
     const headers = hasCacheKey ? { 'x-session-id': optsWithDefaults.cacheKey! } : undefined
-    const chatCompletion = (await postOpenAIJson(
+    const chatCompletion = await postOpenAIChat(
       this.config,
-      '/chat/completions',
-      body,
+      {
+        model: this.config.textModel,
+        messages,
+        ...(hasCacheKey ? { promptCacheKey: optsWithDefaults.cacheKey, user: optsWithDefaults.cacheKey } : {}),
+        ...(this.config.serviceTier ? { serviceTier: this.config.serviceTier } : {}),
+        ...(this.config.useMaxCompletionTokens
+          ? { maxCompletionTokens: this.config.maxOutputTokens }
+          : { maxTokens: this.config.maxOutputTokens }),
+        ...(responseFormat ? { responseFormat } : {}),
+        ...(this.config.reasoningEffort !== undefined ? { reasoningEffort: this.config.reasoningEffort } : {}),
+      },
       optsWithDefaults.abortSignal,
       headers,
-    )) as ChatCompletionShape
+    )
     const response = extractOpenAIMessageContent(chatCompletion, { allowEmpty: false })
     const usage = parseTokenUsage(chatCompletion)
     return {
@@ -525,7 +560,7 @@ export class OpenAIInferenceClient implements InferenceClient {
     const responseFormat = mapOpenAIResponseFormat(optsWithDefaults.schema, this.config.outputSchema)
     const hasSystemPrompt = optsWithDefaults.systemPrompt !== undefined && optsWithDefaults.systemPrompt !== ''
     const hasCacheKey = optsWithDefaults.cacheKey !== undefined && optsWithDefaults.cacheKey !== ''
-    const userMessage = {
+    const userMessage: Message = {
       role: 'user',
       content: [
         { type: 'text', text: prompt },
@@ -538,28 +573,28 @@ export class OpenAIInferenceClient implements InferenceClient {
         },
       ],
     }
-    const messages = hasSystemPrompt
-      ? [{ role: 'system', content: optsWithDefaults.systemPrompt }, userMessage]
+    const messages: Message[] = hasSystemPrompt
+      ? [{ role: 'system', content: optsWithDefaults.systemPrompt! }, userMessage]
       : [userMessage]
-    const body: Record<string, unknown> = {
-      model: this.config.imageModel,
-      messages,
-      ...(hasCacheKey ? { prompt_cache_key: optsWithDefaults.cacheKey, user: optsWithDefaults.cacheKey } : {}),
-      ...(this.config.serviceTier ? { service_tier: this.config.serviceTier } : {}),
-      ...(this.config.useMaxCompletionTokens
-        ? { max_completion_tokens: this.config.maxOutputTokens }
-        : { max_tokens: this.config.maxOutputTokens }),
-      ...(responseFormat ? { response_format: responseFormat } : {}),
-      ...(this.config.imageReasoningEffort !== undefined ? { reasoning_effort: this.config.imageReasoningEffort } : {}),
-    }
     const headers = hasCacheKey ? { 'x-session-id': optsWithDefaults.cacheKey! } : undefined
-    const chatCompletion = (await postOpenAIJson(
+    const chatCompletion = await postOpenAIChat(
       this.config,
-      '/chat/completions',
-      body,
+      {
+        model: this.config.imageModel,
+        messages,
+        ...(hasCacheKey ? { promptCacheKey: optsWithDefaults.cacheKey, user: optsWithDefaults.cacheKey } : {}),
+        ...(this.config.serviceTier ? { serviceTier: this.config.serviceTier } : {}),
+        ...(this.config.useMaxCompletionTokens
+          ? { maxCompletionTokens: this.config.maxOutputTokens }
+          : { maxTokens: this.config.maxOutputTokens }),
+        ...(responseFormat ? { responseFormat } : {}),
+        ...(this.config.imageReasoningEffort !== undefined
+          ? { reasoningEffort: this.config.imageReasoningEffort }
+          : {}),
+      },
       optsWithDefaults.abortSignal,
       headers,
-    )) as ChatCompletionShape
+    )
     // Free-form image prompts (e.g. OCR) can legitimately return empty text
     const response = extractOpenAIMessageContent(chatCompletion, { allowEmpty: optsWithDefaults.schema === null })
     const usage = parseTokenUsage(chatCompletion)

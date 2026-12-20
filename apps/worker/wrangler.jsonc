@@ -7,6 +7,7 @@
   "compatibility_flags": ["nodejs_compat", "nodejs_compat_populate_process_env"],
   "alias": {
     "re2": "./src/shims/re2.ts",
+    "@qdrant/js-client-rest": "../../packages/core/node_modules/@qdrant/js-client-rest/dist/browser/index.js",
   },
   // @metascraper/helpers/src/load-iframe evaluates path.resolve(__dirname, 'worker.js') at module load
   "define": {

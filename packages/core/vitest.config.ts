@@ -17,6 +17,14 @@ export default defineConfig(async () => {
         },
       }),
     ],
+    resolve: {
+      alias: [
+        {
+          find: /^@qdrant\/js-client-rest$/,
+          replacement: path.join(import.meta.dirname, 'node_modules/@qdrant/js-client-rest/dist/browser/index.js'),
+        },
+      ],
+    },
     test: {
       clearMocks: true,
       setupFiles: ['./test/setup-queues.ts'],

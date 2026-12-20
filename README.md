@@ -1,6 +1,6 @@
 # LiteKeep
 
-A karakeep fork, focusing on serverless. LiteKeep is a read-it-later bookmarking app for links, notes, images, and PDFs with full-text search, highlights, lists, RSS feeds, rules, and optional AI tagging and summarization, running on the Cloudflare Workers Free plan (`< 3 MiB` gzip) with D1, R2, Queues, Browser Run, Vectorize, and Workers AI.
+A karakeep fork, focusing on serverless. LiteKeep is a read-it-later bookmarking app for links, notes, images, and PDFs with full-text search, highlights, lists, RSS feeds, rules, and optional AI tagging and summarization, running on Cloudflare Workers (including the Free plan) with D1, R2, Queues, Browser Run, Vectorize, and Workers AI.
 
 ## Usage
 
@@ -16,6 +16,13 @@ devenv shell -- pnpm --filter @liteuni/litekeep-worker exec wrangler deploy
 ```
 
 Auth uses Web Crypto PBKDF2-SHA256, and browser crawling and screenshotting support Cloudflare Browser Run (`env.BROWSER`) or any external CDP service (`BROWSER_WEBSOCKET_URL` / `BROWSER_WEB_URL`).
+
+Optional external env vars override Cloudflare bindings (see [providers.ts](packages/shared/src/config/providers.ts)):
+
+- Database: `LIBSQL_URL`, `LIBSQL_AUTH_TOKEN` (overrides `DB`)
+- Storage: `S3_ENDPOINT`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` (overrides `ASSETS_BUCKET`)
+- Queues: `QUEUE_HTTP_URL`, `QUEUE_AUTH_TOKEN`, `QUEUE_WEBHOOK_SECRET`, `QUEUE_HEADERS` (overrides `QUEUE`; delivers to `POST /api/internal/queue`)
+- Optional services: `VECTOR_STORE_*` (`VECTORIZE`), `IMAGES_HTTP_URL` / `IMAGES_AUTH_TOKEN` (`IMAGES`), `REDIS_REST_*` (`RATE_LIMITER`)
 
 ### Local Development
 

@@ -4,6 +4,6 @@
     "tsBuildInfoFile": "./node_modules/.tmp/tsconfig.tsbuildinfo",
     "types": ["node", "@cloudflare/workers-types"]
   },
-  "include": ["**/*.ts"],
+  "include": ["**/*.ts", "../../apps/worker/types/**/*.d.ts"],
   "exclude": ["node_modules", "dist"]
 }

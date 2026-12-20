@@ -14,7 +14,7 @@ import {
   WebhooksService,
 } from '@liteuni/litekeep-core'
 import { bookmarks, bookmarkTags, customPrompts, tagsOnBookmarks, users } from '@liteuni/litekeep-db/schema'
-import { getServerConfig } from '@liteuni/litekeep-shared/config'
+import { getServerConfig, isVectorStoreConfigured } from '@liteuni/litekeep-shared/config'
 import {
   buildImageTaggingMessages,
   buildTextTaggingMessages,
@@ -143,7 +143,7 @@ async function getPotentiallyRelevantTags(
   userId: string,
   embedding?: number[],
 ): Promise<string[] | null> {
-  if (!env.VECTORIZE || !embedding || embedding.length === 0) {
+  if (!isVectorStoreConfigured(env) || !embedding || embedding.length === 0) {
     return null
   }
   const response = await queryVectors(env, {

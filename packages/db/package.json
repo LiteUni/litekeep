@@ -15,6 +15,7 @@
     "studio": "drizzle-kit studio"
   },
   "dependencies": {
+    "@libsql/client": "^0.18.0",
     "@liteuni/litekeep-shared": "workspace:*",
     "@paralleldrive/cuid2": "^3.3.0",
     "drizzle-orm": "^0.45.4"

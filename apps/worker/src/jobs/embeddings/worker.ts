@@ -10,7 +10,7 @@ import {
   upsertVectors,
 } from '@liteuni/litekeep-core'
 import { bookmarks } from '@liteuni/litekeep-db/schema'
-import { getServerConfig } from '@liteuni/litekeep-shared/config'
+import { getServerConfig, isVectorStoreConfigured } from '@liteuni/litekeep-shared/config'
 import { EmbeddingClientFactory, isRemoteOnlyBindingError } from '@liteuni/litekeep-shared/inference'
 import logger from '@liteuni/litekeep-shared/logger'
 import { and, eq } from 'drizzle-orm'
@@ -226,7 +226,7 @@ export async function runEmbeddingsJob(
   const attempt = options.attempt ?? 0
   const maxRetries = options.maxRetries ?? 5
 
-  if (!env.VECTORIZE) {
+  if (!isVectorStoreConfigured(env)) {
     if (payload.type === 'embed' && payload.runTaggingOnComplete !== false) {
       await enqueueTaggingFallback(env, db, payload.bookmarkId)
     }

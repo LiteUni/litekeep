@@ -3,6 +3,7 @@ import type { LitekeepEnv, VectorizeVectorBinding } from '@liteuni/litekeep-shar
 import type { VectorSearchResponse } from '@liteuni/litekeep-shared/vector-store'
 import { bookmarks } from '@liteuni/litekeep-db/schema'
 import { asc, eq, gt, and } from 'drizzle-orm'
+import { resolveVectorize } from './qdrant-vectorize'
 
 const maxVectorizeDeleteBatchSize = 1000
 const userVectorPageSize = 1000
@@ -16,14 +17,16 @@ export interface VectorizeQueryOptions {
 }
 
 export async function upsertVectors(env: LitekeepEnv, vectors: VectorizeVectorBinding[]): Promise<void> {
-  if (!env.VECTORIZE || vectors.length === 0) {
+  const vectorize = resolveVectorize(env)
+  if (!vectorize || vectors.length === 0) {
     return
   }
-  await env.VECTORIZE.upsert(vectors)
+  await vectorize.upsert(vectors)
 }
 
 export async function queryVectors(env: LitekeepEnv, options: VectorizeQueryOptions): Promise<VectorSearchResponse> {
-  if (!env.VECTORIZE) {
+  const vectorize = resolveVectorize(env)
+  if (!vectorize) {
     return { hits: [], processingTimeMs: 0 }
   }
   if (options.filterBookmarkIds !== undefined && options.filterBookmarkIds.length === 0) {
@@ -36,7 +39,7 @@ export async function queryVectors(env: LitekeepEnv, options: VectorizeQueryOpti
   // Over-fetch when post-filtering by allowed bookmark IDs since Vectorize filters on metadata
   const topK = filterSet !== null ? Math.min(100, Math.max(requestedLimit * 4, 20)) : Math.min(100, requestedLimit)
 
-  const response = await env.VECTORIZE.query(options.vector, {
+  const response = await vectorize.query(options.vector, {
     namespace: options.userId,
     topK,
     returnMetadata: 'none',
@@ -57,16 +60,17 @@ export async function queryVectors(env: LitekeepEnv, options: VectorizeQueryOpti
 }
 
 export async function deleteVectorsByIds(env: LitekeepEnv, ids: string[]): Promise<void> {
-  if (!env.VECTORIZE || ids.length === 0) {
+  const vectorize = resolveVectorize(env)
+  if (!vectorize || ids.length === 0) {
     return
   }
   for (let i = 0; i < ids.length; i += maxVectorizeDeleteBatchSize) {
-    await env.VECTORIZE.deleteByIds(ids.slice(i, i + maxVectorizeDeleteBatchSize))
+    await vectorize.deleteByIds(ids.slice(i, i + maxVectorizeDeleteBatchSize))
   }
 }
 
 export async function deleteUserVectors(env: LitekeepEnv, db: DB, userId: string): Promise<void> {
-  if (!env.VECTORIZE) {
+  if (!resolveVectorize(env)) {
     return
   }
   let cursor: string | undefined
@@ -97,9 +101,10 @@ export async function deleteUserVectors(env: LitekeepEnv, db: DB, userId: string
 }
 
 export async function describeVectorize(env: LitekeepEnv): Promise<boolean> {
-  if (!env.VECTORIZE) {
+  const vectorize = resolveVectorize(env)
+  if (!vectorize) {
     return false
   }
-  await env.VECTORIZE.describe()
+  await vectorize.describe()
   return true
 }

@@ -28,7 +28,7 @@ async function runTidyAssets(
   db: DB,
   args: { cleanDanglingAssets: boolean; syncAssetMetadata: boolean },
 ) {
-  for await (const asset of listAllAssets(env)) {
+  for await (const asset of listAllAssets(env, { includeMetadata: args.syncAssetMetadata })) {
     const dbRow = await db.query.assets.findFirst({ where: eq(assets.id, asset.assetId) })
     if (!dbRow) {
       if (args.cleanDanglingAssets) {

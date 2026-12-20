@@ -29,6 +29,19 @@ import type {
   VectorizeVectorBinding,
   WorkersAiBinding,
 } from './env'
+import type {
+  DatabaseProviderConfig,
+  HttpImagesConfig,
+  HttpQueueConfig,
+  HttpRateLimiterConfig,
+  HttpVectorStoreConfig,
+  ImagesProviderConfig,
+  QueueProviderConfig,
+  RateLimiterProviderConfig,
+  S3StorageConfig,
+  StorageProviderConfig,
+  VectorStoreProviderConfig,
+} from './providers'
 import { z } from 'zod'
 import {
   browserEnvShape,
@@ -38,6 +51,23 @@ import {
   prepareCdpFetchTarget,
   resolveBrowserConfig,
 } from './browser'
+import {
+  isDatabaseConfigured,
+  isImagesConfigured,
+  isLibsqlConfigured,
+  isQueueConfigured,
+  isRateLimiterConfigured,
+  isStorageConfigured,
+  isVectorStoreConfigured,
+  providersEnvShape,
+  resolveDatabaseConfig,
+  resolveImagesConfig,
+  resolveLibsqlEndpoint,
+  resolveQueueConfig,
+  resolveRateLimiterConfig,
+  resolveStorageConfig,
+  resolveVectorStoreConfig,
+} from './providers'
 
 export type {
   D1DatabaseBinding,
@@ -74,10 +104,35 @@ export {
   detectCdpProviderName,
   discoverCdpWebSocketTarget,
   isBrowserConfigured,
+  isDatabaseConfigured,
+  isImagesConfigured,
+  isLibsqlConfigured,
+  isQueueConfigured,
+  isRateLimiterConfigured,
+  isStorageConfigured,
+  isVectorStoreConfigured,
   prepareCdpFetchTarget,
   resolveBrowserConfig,
+  resolveDatabaseConfig,
+  resolveImagesConfig,
+  resolveLibsqlEndpoint,
+  resolveQueueConfig,
+  resolveRateLimiterConfig,
+  resolveStorageConfig,
+  resolveVectorStoreConfig,
   type BrowserProviderConfig,
   type CdpFetchTarget,
+  type DatabaseProviderConfig,
+  type HttpImagesConfig,
+  type HttpQueueConfig,
+  type HttpRateLimiterConfig,
+  type HttpVectorStoreConfig,
+  type ImagesProviderConfig,
+  type QueueProviderConfig,
+  type RateLimiterProviderConfig,
+  type S3StorageConfig,
+  type StorageProviderConfig,
+  type VectorStoreProviderConfig,
 }
 
 function hasText(value: string | undefined): value is string {
@@ -163,6 +218,7 @@ const envSchema = z.object({
   OCR_CONFIDENCE_THRESHOLD: z.coerce.number().default(50),
   OCR_USE_LLM: stringBool('false'),
   ...browserEnvShape,
+  ...providersEnvShape,
   CRAWLER_JOB_TIMEOUT_SEC: z.coerce.number().default(60),
   CRAWLER_NAVIGATE_TIMEOUT_SEC: z.coerce.number().default(30),
   CRAWLER_CHALLENGE_WAIT_SEC: z.coerce.number().default(15),

@@ -29,7 +29,7 @@ import {
   users,
 } from '@liteuni/litekeep-db/schema'
 import { SUPPORTED_BOOKMARK_ASSET_TYPES } from '@liteuni/litekeep-shared/assetdb'
-import { getServerConfig } from '@liteuni/litekeep-shared/config'
+import { getServerConfig, isVectorStoreConfigured } from '@liteuni/litekeep-shared/config'
 import { toExportFormat, toExportListFormat, toNetscapeFormat } from '@liteuni/litekeep-shared/import-export'
 import { EmbeddingClientFactory, InferenceClientFactory } from '@liteuni/litekeep-shared/inference'
 import { buildSummaryMessages } from '@liteuni/litekeep-shared/inference/prompts.server'
@@ -974,7 +974,7 @@ async function runFullTextSearch(params: {
   searchLimit: number
   searchOffset?: number
 }) {
-  return searchBookmarksFts(params.ctx.env.DB, {
+  return searchBookmarksFts(params.ctx.env, {
     userId: params.ctx.user.id,
     query: params.parsedQuery.text,
     filterBookmarkIds: await params.getFilterBookmarkIds(),
@@ -1045,9 +1045,9 @@ async function executeBookmarkSearchMode(params: {
 
   const hasQueryText = params.parsedQuery.text.trim().length > 0
   const embeddingClient = EmbeddingClientFactory.build(params.ctx.env)
-  const hasVectorize = params.ctx.env.VECTORIZE !== undefined
+  const hasVectorStore = isVectorStoreConfigured(params.ctx.env)
 
-  if (!hasQueryText || embeddingClient === null || !hasVectorize) {
+  if (!hasQueryText || embeddingClient === null || !hasVectorStore) {
     if (params.searchMode === 'semantic') {
       throw badRequest(
         hasQueryText

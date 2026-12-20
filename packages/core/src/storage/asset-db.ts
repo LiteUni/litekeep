@@ -1,7 +1,9 @@
 import type { AssetInfo, AssetMetadata, AssetMimeType } from '@liteuni/litekeep-shared/assetdb'
 import type {
   LitekeepEnv,
+  R2BucketBinding,
   R2HttpMetadataBinding,
+  R2ObjectBinding,
   R2ObjectBodyBinding,
   R2RangeBinding,
 } from '@liteuni/litekeep-shared/config'
@@ -18,6 +20,7 @@ import {
 import logger from '@liteuni/litekeep-shared/logger'
 import invariant from 'tiny-invariant'
 import { notFound } from '../errors/app-error'
+import { resolveAssetsBucket } from './s3-bucket'
 
 export {
   ASSET_TYPES,
@@ -74,7 +77,7 @@ export async function saveAsset({
     )
   }
 
-  await env.ASSETS_BUCKET.put(assetKey(userId, assetId), asset, {
+  await resolveAssetsBucket(env).put(assetKey(userId, assetId), asset, {
     httpMetadata: { contentType: metadata.contentType },
     customMetadata:
       metadata.fileName !== undefined && metadata.fileName !== null ? { fileName: metadata.fileName } : undefined,
@@ -98,7 +101,7 @@ export async function readAsset({
   etag: string
   httpMetadata?: R2HttpMetadataBinding
 }> {
-  const obj = await env.ASSETS_BUCKET.get(assetKey(userId, assetId), range ? { range } : undefined)
+  const obj = await resolveAssetsBucket(env).get(assetKey(userId, assetId), range ? { range } : undefined)
   if (!isObjectBody(obj)) {
     throw notFound('Asset not found')
   }
@@ -129,7 +132,7 @@ export async function createAssetReadStream({
   etag: string
   httpMetadata?: R2HttpMetadataBinding
 }> {
-  const obj = await env.ASSETS_BUCKET.get(assetKey(userId, assetId), range ? { range } : undefined)
+  const obj = await resolveAssetsBucket(env).get(assetKey(userId, assetId), range ? { range } : undefined)
   if (!isObjectBody(obj)) {
     throw notFound('Asset not found')
   }
@@ -151,7 +154,7 @@ export async function readAssetMetadata({
   userId: string
   assetId: string
 }): Promise<AssetMetadata & { size: number; etag: string; uploaded: Date }> {
-  const obj = await env.ASSETS_BUCKET.head(assetKey(userId, assetId))
+  const obj = await resolveAssetsBucket(env).head(assetKey(userId, assetId))
   if (!obj) {
     throw notFound('Asset not found')
   }
@@ -172,7 +175,7 @@ export async function getAssetSize({
   userId: string
   assetId: string
 }): Promise<number> {
-  const obj = await env.ASSETS_BUCKET.head(assetKey(userId, assetId))
+  const obj = await resolveAssetsBucket(env).head(assetKey(userId, assetId))
   if (!obj) {
     throw notFound('Asset not found')
   }
@@ -188,7 +191,7 @@ export async function deleteAsset({
   userId: string
   assetId: string
 }): Promise<void> {
-  await env.ASSETS_BUCKET.delete(assetKey(userId, assetId))
+  await resolveAssetsBucket(env).delete(assetKey(userId, assetId))
 }
 
 export async function silentDeleteAsset(env: LitekeepEnv, userId: string, assetId: string | undefined): Promise<void> {
@@ -201,12 +204,13 @@ export async function silentDeleteAsset(env: LitekeepEnv, userId: string, assetI
 }
 
 export async function deleteUserAssets({ env, userId }: { env: LitekeepEnv; userId: string }): Promise<void> {
+  const bucket = resolveAssetsBucket(env)
   const prefix = `${userId}/`
   let cursor: string | undefined
   for (;;) {
-    const listed = await env.ASSETS_BUCKET.list({ prefix, cursor, limit: maxR2DeleteBatchSize })
+    const listed = await bucket.list({ prefix, cursor, limit: maxR2DeleteBatchSize })
     if (listed.objects.length > 0) {
-      await env.ASSETS_BUCKET.delete(listed.objects.map(o => o.key))
+      await bucket.delete(listed.objects.map(o => o.key))
     }
     if (!listed.truncated || listed.cursor === undefined) {
       break
@@ -215,28 +219,53 @@ export async function deleteUserAssets({ env, userId }: { env: LitekeepEnv; user
   }
 }
 
-export async function* listAllAssets(env: LitekeepEnv): AsyncGenerator<AssetInfo> {
+async function toAssetInfo(
+  bucket: R2BucketBinding,
+  obj: R2ObjectBinding,
+  includeMetadata: boolean,
+): Promise<AssetInfo | null> {
+  const slashIndex = obj.key.indexOf('/')
+  if (slashIndex <= 0 || slashIndex >= obj.key.length - 1) {
+    return null
+  }
+  let httpMetadata = obj.httpMetadata
+  let customMetadata = obj.customMetadata
+  // S3 ListObjectsV2 omits object metadata, so fetch it via HEAD when requested
+  if (includeMetadata && httpMetadata === undefined) {
+    const headObj = await bucket.head(obj.key)
+    if (!headObj) {
+      return null
+    }
+    httpMetadata = headObj.httpMetadata
+    customMetadata = headObj.customMetadata
+  }
+  const meta = toAssetMetadata(httpMetadata, customMetadata)
+  return {
+    userId: obj.key.slice(0, slashIndex),
+    assetId: obj.key.slice(slashIndex + 1),
+    contentType: meta.contentType,
+    fileName: meta.fileName,
+    size: obj.size,
+  }
+}
+
+export async function* listAllAssets(
+  env: LitekeepEnv,
+  options?: { includeMetadata?: boolean },
+): AsyncGenerator<AssetInfo> {
+  const bucket = resolveAssetsBucket(env)
+  const includeMetadata = options?.includeMetadata !== false
   let cursor: string | undefined
   for (;;) {
-    const listed = await env.ASSETS_BUCKET.list({
+    const listed = await bucket.list({
       cursor,
       limit: maxR2DeleteBatchSize,
-      include: ['httpMetadata', 'customMetadata'],
-    } as Parameters<typeof env.ASSETS_BUCKET.list>[0])
+      ...(includeMetadata ? { include: ['httpMetadata', 'customMetadata'] } : {}),
+    })
     for (const obj of listed.objects) {
-      const slashIndex = obj.key.indexOf('/')
-      if (slashIndex <= 0 || slashIndex >= obj.key.length - 1) {
-        continue
-      }
-      const userId = obj.key.slice(0, slashIndex)
-      const assetId = obj.key.slice(slashIndex + 1)
-      const meta = toAssetMetadata(obj.httpMetadata, obj.customMetadata)
-      yield {
-        userId,
-        assetId,
-        contentType: meta.contentType,
-        fileName: meta.fileName,
-        size: obj.size,
+      const info = await toAssetInfo(bucket, obj, includeMetadata)
+      if (info !== null) {
+        yield info
       }
     }
     if (!listed.truncated || listed.cursor === undefined) {

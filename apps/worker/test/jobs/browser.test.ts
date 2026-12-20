@@ -1,243 +1,202 @@
+import type { Browser, BrowserContext, HTTPRequest, Page } from '@cloudflare/puppeteer'
 import type { FetcherBinding } from '@liteuni/litekeep-shared/config'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { MockInstance } from 'vitest'
+import puppeteer from '@cloudflare/puppeteer'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { withBrowserPage } from '../../src/jobs/crawler/browser'
-import { bytesToBase64 } from '../../src/utils/encoding'
 import { createTestHarness } from '../support/app-harness'
 
-interface CdpCommand {
-  id: number
-  method: string
-  params?: Record<string, unknown>
-  sessionId?: string
+interface MockPageControls {
+  page: Page
+  emitRequest: (url: string) => void
+  urlSpy: ReturnType<typeof vi.fn<() => string>>
+  setViewportSpy: ReturnType<typeof vi.fn>
+  emulateTimezoneSpy: ReturnType<typeof vi.fn>
+  setJavaScriptEnabledSpy: ReturnType<typeof vi.fn>
+  setOfflineModeSpy: ReturnType<typeof vi.fn>
+  setRequestInterceptionSpy: ReturnType<typeof vi.fn>
+  gotoSpy: ReturnType<typeof vi.fn>
+  waitForNetworkIdleSpy: ReturnType<typeof vi.fn>
+  setContentSpy: ReturnType<typeof vi.fn>
+  contentSpy: ReturnType<typeof vi.fn>
+  evaluateSpy: ReturnType<typeof vi.fn>
+  screenshotSpy: ReturnType<typeof vi.fn>
+  pdfSpy: ReturnType<typeof vi.fn>
+  closeSpy: ReturnType<typeof vi.fn>
+  continueSpy: ReturnType<typeof vi.fn>
+  abortSpy: ReturnType<typeof vi.fn>
 }
 
-interface MockCdpServerOptions {
+interface MockBrowserControls {
+  browser: Browser
+  context: BrowserContext
+  pageControls: MockPageControls
+  createBrowserContextSpy: ReturnType<typeof vi.fn>
+  defaultBrowserContextSpy: ReturnType<typeof vi.fn>
+  newPageSpy: ReturnType<typeof vi.fn>
+  contextCloseSpy: ReturnType<typeof vi.fn>
+  browserCloseSpy: ReturnType<typeof vi.fn>
+  browserDisconnectSpy: ReturnType<typeof vi.fn>
+}
+
+let launchSpy: MockInstance<typeof puppeteer.launch>
+let connectSpy: MockInstance<typeof puppeteer.connect>
+
+function createMockBrowser(options?: {
   failCreateBrowserContext?: boolean
-  failCreateTarget?: boolean
-  existingTargets?: { type: string; targetId: string }[]
-  failGetTargets?: boolean
-  failGetFrameTree?: boolean
-  failDomGetDocument?: boolean
-  failFetchEnable?: boolean
-  runtimeEvaluateValue?: unknown
-  responseFrameId?: string
-  emitMainAndSubframe?: boolean
-  navigateStatus?: number
-}
+  failNewPage?: boolean
+  failSetRequestInterception?: boolean
+  contentError?: Error
+  evaluateResult?: unknown
+  navigateStatus?: number | null
+  html?: string
+  screenshot?: Uint8Array
+  pdf?: Uint8Array
+}): MockBrowserControls {
+  const listeners = new Map<string, Array<(req: HTTPRequest) => void>>()
+  const continueSpy = vi.fn(async () => undefined)
+  const abortSpy = vi.fn(async () => undefined)
+  const urlSpy = vi.fn(() => 'https://example.com/page')
+  const setViewportSpy = vi.fn(async () => undefined)
+  const emulateTimezoneSpy = vi.fn(async () => undefined)
+  const setJavaScriptEnabledSpy = vi.fn(async () => undefined)
+  const setOfflineModeSpy = vi.fn(async () => undefined)
+  const setRequestInterceptionSpy = vi.fn(async () => {
+    if (options?.failSetRequestInterception) {
+      throw new Error('Fetch domain unsupported')
+    }
+  })
+  const gotoSpy = vi.fn(async () =>
+    options?.navigateStatus === null ? null : { status: () => options?.navigateStatus ?? 201 },
+  )
+  const waitForNetworkIdleSpy = vi.fn(async () => undefined)
+  const setContentSpy = vi.fn(async () => undefined)
+  const contentSpy = vi.fn(async () => {
+    if (options?.contentError) {
+      throw options.contentError
+    }
+    return options?.html ?? '<html><body><h1>Puppeteer</h1></body></html>'
+  })
+  const evaluateSpy = vi.fn(async () => options?.evaluateResult ?? '<html><body>Fallback HTML</body></html>')
+  const screenshotSpy = vi.fn(async () => options?.screenshot ?? new Uint8Array([1, 2, 3, 4]))
+  const pdfSpy = vi.fn(async () => options?.pdf ?? new Uint8Array([80, 68, 70, 45]))
+  const closeSpy = vi.fn(async () => undefined)
 
-function emitNavigateEvents(server: WebSocket, cmd: CdpCommand, options: MockCdpServerOptions) {
-  const targetUrl = String(cmd.params?.url ?? '')
-  server.send(
-    JSON.stringify({
-      method: 'Fetch.requestPaused',
-      sessionId: cmd.sessionId,
-      params: { requestId: 'req-blocked', request: { url: 'http://127.0.0.1/secret' } },
+  const page: Page = {
+    url: urlSpy,
+    setViewport: setViewportSpy,
+    emulateTimezone: emulateTimezoneSpy,
+    setJavaScriptEnabled: setJavaScriptEnabledSpy,
+    setOfflineMode: setOfflineModeSpy,
+    setRequestInterception: setRequestInterceptionSpy,
+    on: vi.fn((event: string, listener: (req: HTTPRequest) => void) => {
+      const list = listeners.get(event) ?? []
+      list.push(listener)
+      listeners.set(event, list)
     }),
-  )
-  server.send(
-    JSON.stringify({
-      method: 'Fetch.requestPaused',
-      sessionId: cmd.sessionId,
-      params: { requestId: 'req-ok', request: { url: targetUrl } },
-    }),
-  )
-  server.send(
-    JSON.stringify({
-      method: 'Network.responseReceived',
-      sessionId: cmd.sessionId,
-      params: {
-        type: 'Document',
-        frameId: options.responseFrameId ?? 'frame-1',
-        response: { status: options.navigateStatus ?? 201 },
-      },
-    }),
-  )
-  if (options.emitMainAndSubframe) {
-    server.send(
-      JSON.stringify({
-        method: 'Page.frameNavigated',
-        sessionId: cmd.sessionId,
-        params: { frame: { id: 'root-frame', url: targetUrl } },
-      }),
-    )
-    server.send(
-      JSON.stringify({
-        method: 'Page.frameNavigated',
-        sessionId: cmd.sessionId,
-        params: { frame: { id: 'sub-frame', parentId: 'root-frame', url: 'https://sub.example.com' } },
-      }),
-    )
-  } else {
-    server.send(
-      JSON.stringify({
-        method: 'Page.frameNavigated',
-        sessionId: cmd.sessionId,
-        params: { frame: { id: 'frame-1', url: targetUrl } },
-      }),
-    )
+    goto: gotoSpy,
+    waitForNetworkIdle: waitForNetworkIdleSpy,
+    setContent: setContentSpy,
+    content: contentSpy,
+    evaluate: evaluateSpy,
+    screenshot: screenshotSpy,
+    pdf: pdfSpy,
+    close: closeSpy,
+  } as never
+
+  const emitRequest = (url: string) => {
+    const req: HTTPRequest = {
+      url: () => url,
+      isInterceptResolutionHandled: () => false,
+      continue: continueSpy,
+      abort: abortSpy,
+    } as never
+    for (const listener of listeners.get('request') ?? []) {
+      listener(req)
+    }
   }
-  server.send(
-    JSON.stringify({ id: cmd.id, result: { frameId: 'frame-1', loaderId: 'loader-1' }, sessionId: cmd.sessionId }),
-  )
-  queueMicrotask(() => {
-    server.send(
-      JSON.stringify({
-        method: 'Page.domContentEventFired',
-        sessionId: cmd.sessionId,
-        params: { timestamp: 1 },
-      }),
-    )
+
+  const newPageSpy = vi.fn(async () => {
+    if (options?.failNewPage) {
+      throw new Error('Cannot create target')
+    }
+    return page
   })
-}
+  const contextCloseSpy = vi.fn(async () => undefined)
+  const context: BrowserContext = {
+    newPage: newPageSpy,
+    pages: vi.fn(async () => [page]),
+    close: contextCloseSpy,
+  } as never
 
-function createMockCdpServer(options: MockCdpServerOptions = {}) {
-  const receivedCommands: CdpCommand[] = []
-  const sampleHtml = '<html><body><h1>Native CDP</h1></body></html>'
-  const sampleScreenshot = new Uint8Array([1, 2, 3, 4])
-  const samplePdf = new Uint8Array([80, 68, 70, 45])
-
-  const pair = new WebSocketPair()
-  const client = pair[0]
-  const server = pair[1]
-  server.accept()
-
-  server.addEventListener('message', event => {
-    const cmd = JSON.parse(String(event.data)) as CdpCommand
-    receivedCommands.push(cmd)
-
-    const reply = (result: Record<string, unknown> = {}) => {
-      server.send(JSON.stringify({ id: cmd.id, result, sessionId: cmd.sessionId }))
+  const createBrowserContextSpy = vi.fn(async () => {
+    if (options?.failCreateBrowserContext) {
+      throw new Error('Browser contexts not supported')
     }
-    const fail = (message: string) => {
-      server.send(JSON.stringify({ id: cmd.id, error: { message }, sessionId: cmd.sessionId }))
-    }
-
-    switch (cmd.method) {
-      case 'Target.createBrowserContext':
-        if (options.failCreateBrowserContext) {
-          fail('Browser contexts not supported')
-          return
-        }
-        reply({ browserContextId: 'ctx-1' })
-        return
-      case 'Target.createTarget':
-        if (options.failCreateTarget) {
-          fail('Cannot create target')
-          return
-        }
-        reply({ targetId: 'tgt-1' })
-        return
-      case 'Target.getTargets':
-        if (options.failGetTargets) {
-          fail('Target.getTargets not supported')
-          return
-        }
-        reply({
-          targetInfos: options.existingTargets ?? [
-            { type: 'browser', targetId: 'browser-1' },
-            { type: 'page', targetId: 'existing-page-1' },
-          ],
-        })
-        return
-      case 'Target.attachToTarget':
-        reply({ sessionId: 'tgt-sess-1' })
-        return
-      case 'Fetch.enable':
-        if (options.failFetchEnable) {
-          fail('Fetch domain unsupported')
-          return
-        }
-        reply({})
-        return
-      case 'Page.getFrameTree':
-        if (options.failGetFrameTree) {
-          fail('Page.getFrameTree not supported')
-          return
-        }
-        reply({ frameTree: { frame: { id: 'frame-1', url: 'about:blank' } } })
-        return
-      case 'Page.navigate':
-        emitNavigateEvents(server, cmd, options)
-        return
-      case 'Page.setDocumentContent':
-        reply({})
-        queueMicrotask(() => {
-          server.send(
-            JSON.stringify({
-              method: 'Page.loadEventFired',
-              sessionId: cmd.sessionId,
-              params: { timestamp: 2 },
-            }),
-          )
-        })
-        return
-      case 'DOM.getDocument':
-        if (options.failDomGetDocument) {
-          fail('DOM.getDocument not supported')
-          return
-        }
-        reply({ root: { nodeId: 42 } })
-        return
-      case 'DOM.getOuterHTML':
-        reply({ outerHTML: sampleHtml })
-        return
-      case 'Runtime.evaluate':
-        reply({
-          result: {
-            type: 'string',
-            value: 'runtimeEvaluateValue' in options ? options.runtimeEvaluateValue : sampleHtml,
-          },
-        })
-        return
-      case 'Page.captureScreenshot':
-        reply({ data: bytesToBase64(sampleScreenshot) })
-        return
-      case 'Page.printToPDF':
-        reply({ data: bytesToBase64(samplePdf) })
-        return
-      default:
-        reply({})
-    }
+    return context
   })
+  const defaultBrowserContextSpy = vi.fn(() => context)
+  const browserCloseSpy = vi.fn(async () => undefined)
+  const browserDisconnectSpy = vi.fn(async () => undefined)
+  const browser: Browser = {
+    createBrowserContext: createBrowserContextSpy,
+    defaultBrowserContext: defaultBrowserContextSpy,
+    pages: vi.fn(async () => [page]),
+    close: browserCloseSpy,
+    disconnect: browserDisconnectSpy,
+  } as never
 
-  return { client, receivedCommands, sampleHtml, sampleScreenshot, samplePdf }
-}
-
-function createMockCdpBrowser(options: MockCdpServerOptions = {}) {
-  const mockServer = createMockCdpServer(options)
-  const fetchSpy = vi.fn<FetcherBinding['fetch']>(async (input, init) => {
-    const url = getRequestUrl(input)
-    if (url === 'http://fake.host/v1/devtools/browser' && init?.method === 'POST') {
-      return new Response(JSON.stringify({ sessionId: 'sess-123' }), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      })
-    }
-
-    const headers = new Headers(init?.headers)
-    if (url === 'http://fake.host/v1/devtools/browser/sess-123' && headers.get('upgrade') === 'websocket') {
-      return new Response(null, { status: 101, webSocket: mockServer.client })
-    }
-
-    return new Response('Not found', { status: 404 })
-  })
-
-  const browser: FetcherBinding = { fetch: fetchSpy }
-  return { browser, fetchSpy, ...mockServer }
+  return {
+    browser,
+    context,
+    pageControls: {
+      page,
+      emitRequest,
+      urlSpy,
+      setViewportSpy,
+      emulateTimezoneSpy,
+      setJavaScriptEnabledSpy,
+      setOfflineModeSpy,
+      setRequestInterceptionSpy,
+      gotoSpy,
+      waitForNetworkIdleSpy,
+      setContentSpy,
+      contentSpy,
+      evaluateSpy,
+      screenshotSpy,
+      pdfSpy,
+      closeSpy,
+      continueSpy,
+      abortSpy,
+    },
+    createBrowserContextSpy,
+    defaultBrowserContextSpy,
+    newPageSpy,
+    contextCloseSpy,
+    browserCloseSpy,
+    browserDisconnectSpy,
+  }
 }
 
 function getRequestUrl(input: string | URL | Request): string {
   return typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
 }
 
-describe('native Browser Run CDP client', () => {
+describe('withBrowserPage with @cloudflare/puppeteer', () => {
+  beforeEach(() => {
+    launchSpy = vi.spyOn(puppeteer, 'launch')
+    connectSpy = vi.spyOn(puppeteer, 'connect')
+  })
+
   afterEach(() => {
     vi.restoreAllMocks()
   })
 
-  it('multiplexes CDP commands, filters requests, extracts HTML/screenshot/PDF, and cleans up', async () => {
-    const mock = createMockCdpBrowser()
-    const harness = createTestHarness({ BROWSER: mock.browser })
+  it('launches env.BROWSER, configures page options, intercepts requests, captures outputs, and closes', async () => {
+    const mock = createMockBrowser()
+    launchSpy.mockResolvedValue(mock.browser)
+    const binding: FetcherBinding = { fetch: vi.fn() }
+    const harness = createTestHarness({ BROWSER: binding })
 
     const result = await withBrowserPage(
       harness.env,
@@ -245,46 +204,60 @@ describe('native Browser Run CDP client', () => {
       async page => {
         await page.setViewport({ width: 768, height: 1024 })
         await page.setRequestHandler(url => (url.includes('127.0.0.1') ? 'blockedbyclient' : 'allow'))
-        const nav = await page.goto('https://example.com/native', {
+        mock.pageControls.emitRequest('http://127.0.0.1/secret')
+        mock.pageControls.emitRequest('https://example.com/ok')
+        const nav = await page.goto('https://example.com/page', {
           waitUntil: 'domcontentloaded',
           timeoutMs: 5_000,
+          waitForNetworkIdleMs: 1_500,
         })
         const html = await page.content()
-        const screenshot = await page.screenshot({ type: 'jpeg', fullPage: true, quality: 80 })
-        const pdf = await page.pdf({ printBackground: true })
+        const screenshot = await page.screenshot({ type: 'jpeg', fullPage: true, quality: 80, timeoutMs: 2_000 })
+        const pdf = await page.pdf({ printBackground: true, timeoutMs: 3_000 })
         await page.setContent('<p>Static</p>', { timeoutMs: 2_000 })
         return { nav, url: page.url(), html, screenshot, pdf }
       },
     )
 
+    expect(launchSpy).toHaveBeenCalledOnce()
     expect(result.nav.status).toBe(201)
-    expect(result.url).toBe('https://example.com/native')
-    expect(result.html).toBe(mock.sampleHtml)
-    expect(result.screenshot).toEqual(mock.sampleScreenshot)
-    expect(result.pdf).toEqual(mock.samplePdf)
+    expect(result.url).toBe('https://example.com/page')
+    expect(result.html).toBe('<html><body><h1>Puppeteer</h1></body></html>')
+    expect(result.screenshot).toEqual(new Uint8Array([1, 2, 3, 4]))
+    expect(result.pdf).toEqual(new Uint8Array([80, 68, 70, 45]))
 
-    const methods = mock.receivedCommands.map(cmd => cmd.method)
-    expect(methods).toContain('Emulation.setTimezoneOverride')
-    expect(methods).toContain('Emulation.setScriptExecutionDisabled')
-    expect(methods).toContain('Network.emulateNetworkConditions')
-    expect(methods).toContain('Fetch.enable')
-    expect(methods).toContain('Fetch.failRequest')
-    expect(methods).toContain('Fetch.continueRequest')
-    expect(methods).toContain('DOM.getDocument')
-    expect(methods).toContain('DOM.getOuterHTML')
-    expect(methods).toContain('Target.disposeBrowserContext')
-    expect(methods).toContain('Browser.close')
-
-    const failCmd = mock.receivedCommands.find(cmd => cmd.method === 'Fetch.failRequest')
-    expect(failCmd?.params).toEqual({ requestId: 'req-blocked', errorReason: 'BlockedByClient' })
-
-    const pdfCmd = mock.receivedCommands.find(cmd => cmd.method === 'Page.printToPDF')
-    expect(pdfCmd?.params).toEqual({ paperWidth: 8.27, paperHeight: 11.69, printBackground: true })
+    expect(mock.pageControls.emulateTimezoneSpy).toHaveBeenCalledWith('UTC')
+    expect(mock.pageControls.setJavaScriptEnabledSpy).toHaveBeenCalledWith(false)
+    expect(mock.pageControls.setOfflineModeSpy).toHaveBeenCalledWith(true)
+    expect(mock.pageControls.setViewportSpy).toHaveBeenNthCalledWith(1, {
+      width: 1440,
+      height: 900,
+      deviceScaleFactor: 1,
+    })
+    expect(mock.pageControls.setViewportSpy).toHaveBeenNthCalledWith(2, {
+      width: 768,
+      height: 1024,
+      deviceScaleFactor: 1,
+    })
+    expect(mock.pageControls.abortSpy).toHaveBeenCalledWith('blockedbyclient')
+    expect(mock.pageControls.continueSpy).toHaveBeenCalledOnce()
+    expect(mock.pageControls.waitForNetworkIdleSpy).toHaveBeenCalledWith({ idleTime: 500, timeout: 1_500 })
+    expect(mock.pageControls.screenshotSpy).toHaveBeenCalledWith({ type: 'jpeg', fullPage: true, quality: 80 })
+    expect(mock.pageControls.pdfSpy).toHaveBeenCalledWith({
+      width: '8.27in',
+      height: '11.69in',
+      printBackground: true,
+      timeout: 3_000,
+    })
+    expect(mock.contextCloseSpy).toHaveBeenCalledOnce()
+    expect(mock.browserCloseSpy).toHaveBeenCalledOnce()
+    expect(mock.browserDisconnectSpy).not.toHaveBeenCalled()
   })
 
-  it('disposes browser context and closes browser when callback throws', async () => {
-    const mock = createMockCdpBrowser()
-    const harness = createTestHarness({ BROWSER: mock.browser })
+  it('closes owned context and browser when callback throws', async () => {
+    const mock = createMockBrowser()
+    launchSpy.mockResolvedValue(mock.browser)
+    const harness = createTestHarness({ BROWSER: { fetch: vi.fn() } })
 
     await expect(
       withBrowserPage(harness.env, {}, async () => {
@@ -292,9 +265,8 @@ describe('native Browser Run CDP client', () => {
       }),
     ).rejects.toThrow('boom')
 
-    const methods = mock.receivedCommands.map(cmd => cmd.method)
-    expect(methods).toContain('Target.disposeBrowserContext')
-    expect(methods).toContain('Browser.close')
+    expect(mock.contextCloseSpy).toHaveBeenCalledOnce()
+    expect(mock.browserCloseSpy).toHaveBeenCalledOnce()
   })
 
   it('throws when no browser provider is configured', async () => {
@@ -304,50 +276,67 @@ describe('native Browser Run CDP client', () => {
     )
   })
 
-  it('connects to BROWSER_WEBSOCKET_URL over env.BROWSER with Bearer auth and headers without Browser.close', async () => {
-    const bindingMock = createMockCdpBrowser()
-    const externalServer = createMockCdpServer()
-    const fetchCalls: { url: string; headers: Headers }[] = []
+  it('connects to BROWSER_WEBSOCKET_URL over env.BROWSER via WebSocket transport and disconnects instead of closing', async () => {
+    const mock = createMockBrowser()
+    const pair = new WebSocketPair()
+    const clientWs = pair[0]
+    const serverWs = pair[1]
+    serverWs.accept()
+    const serverReceived: string[] = []
+    serverWs.addEventListener('message', event => serverReceived.push(String(event.data)))
 
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
-      fetchCalls.push({ url: getRequestUrl(input), headers: new Headers(init?.headers) })
-      return new Response(null, { status: 101, webSocket: externalServer.client })
+    const transportReceived: string[] = []
+    connectSpy.mockImplementation(async endpoint => {
+      if ('transport' in endpoint && endpoint.transport) {
+        endpoint.transport.onmessage = msg => transportReceived.push(msg)
+        endpoint.transport.send('{"id":1,"method":"Browser.getVersion"}')
+        serverWs.send('{"id":1,"result":{}}')
+      }
+      return mock.browser
     })
 
+    const fetchCalls: { url: string; headers: Headers }[] = []
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      fetchCalls.push({ url: getRequestUrl(input), headers: new Headers(init?.headers) })
+      return new Response(null, { status: 101, webSocket: clientWs })
+    })
+
+    const bindingFetch = vi.fn()
     const harness = createTestHarness({
-      BROWSER: bindingMock.browser,
+      BROWSER: { fetch: bindingFetch },
       BROWSER_WEBSOCKET_URL: 'wss://chrome.browserless.io?token=query-token',
       BROWSER_API_KEY: 'api-secret',
       BROWSER_HEADERS: JSON.stringify({ 'X-Custom-Header': 'litekeep' }),
     })
 
-    const html = await withBrowserPage(harness.env, {}, async page => {
-      await page.goto('https://example.com/ws')
-      return page.content()
-    })
+    const html = await withBrowserPage(harness.env, {}, async page => page.content())
 
-    expect(html).toBe(externalServer.sampleHtml)
-    expect(bindingMock.fetchSpy).not.toHaveBeenCalled()
+    expect(html).toBe('<html><body><h1>Puppeteer</h1></body></html>')
+    expect(bindingFetch).not.toHaveBeenCalled()
+    expect(launchSpy).not.toHaveBeenCalled()
     expect(fetchCalls).toHaveLength(1)
     expect(fetchCalls[0]?.url).toBe('https://chrome.browserless.io/?token=query-token')
     expect(fetchCalls[0]?.headers.get('upgrade')).toBe('websocket')
     expect(fetchCalls[0]?.headers.get('authorization')).toBe('Bearer api-secret')
     expect(fetchCalls[0]?.headers.get('x-custom-header')).toBe('litekeep')
-
-    const methods = externalServer.receivedCommands.map(cmd => cmd.method)
-    expect(methods).toContain('Target.disposeBrowserContext')
-    expect(methods).not.toContain('Browser.close')
+    await vi.waitFor(() => expect(serverReceived).toEqual(['{"id":1,"method":"Browser.getVersion"}']))
+    await vi.waitFor(() => expect(transportReceived).toEqual(['{"id":1,"result":{}}']))
+    expect(mock.contextCloseSpy).toHaveBeenCalledOnce()
+    expect(mock.browserDisconnectSpy).toHaveBeenCalledOnce()
+    expect(mock.browserCloseSpy).not.toHaveBeenCalled()
   })
 
-  it('extracts Bright Data Basic auth from BROWSER_WEBSOCKET_URL userinfo', async () => {
-    const externalServer = createMockCdpServer()
+  it('extracts Basic auth from BROWSER_WEBSOCKET_URL userinfo', async () => {
+    const mock = createMockBrowser()
+    const pair = new WebSocketPair()
+    connectSpy.mockResolvedValue(mock.browser)
     let capturedUrl = ''
     let capturedHeaders = new Headers()
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       capturedUrl = getRequestUrl(input)
       capturedHeaders = new Headers(init?.headers)
-      return new Response(null, { status: 101, webSocket: externalServer.client })
+      return new Response(null, { status: 101, webSocket: pair[0] })
     })
 
     const harness = createTestHarness({
@@ -358,11 +347,14 @@ describe('native Browser Run CDP client', () => {
 
     expect(capturedUrl).toBe('https://brd.superproxy.io:9222/')
     expect(capturedHeaders.get('authorization')).toBe(`Basic ${btoa('brd-user:brd-pass')}`)
-    expect(externalServer.receivedCommands.map(cmd => cmd.method)).not.toContain('Browser.close')
+    expect(mock.browserDisconnectSpy).toHaveBeenCalledOnce()
+    expect(mock.browserCloseSpy).not.toHaveBeenCalled()
   })
 
-  it('discovers WebSocket target via BROWSER_WEB_URL /json/version and upgrades without Browser.close', async () => {
-    const externalServer = createMockCdpServer()
+  it('discovers WebSocket target via BROWSER_WEB_URL /json/version', async () => {
+    const mock = createMockBrowser()
+    const pair = new WebSocketPair()
+    connectSpy.mockResolvedValue(mock.browser)
     const fetchCalls: { url: string; headers: Headers }[] = []
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
@@ -374,7 +366,7 @@ describe('native Browser Run CDP client', () => {
           headers: { 'Content-Type': 'application/json' },
         })
       }
-      return new Response(null, { status: 101, webSocket: externalServer.client })
+      return new Response(null, { status: 101, webSocket: pair[0] })
     })
 
     const harness = createTestHarness({
@@ -384,7 +376,7 @@ describe('native Browser Run CDP client', () => {
 
     const html = await withBrowserPage(harness.env, {}, async page => page.content())
 
-    expect(html).toBe(externalServer.sampleHtml)
+    expect(html).toBe('<html><body><h1>Puppeteer</h1></body></html>')
     expect(fetchCalls.map(call => call.url)).toEqual([
       'https://cdp.example.com/browser/json/version',
       'https://cdp.example.com/browser/devtools/browser/abc',
@@ -392,13 +384,11 @@ describe('native Browser Run CDP client', () => {
     expect(fetchCalls[0]?.headers.get('authorization')).toBe('Bearer web-secret')
     expect(fetchCalls[1]?.headers.get('authorization')).toBe('Bearer web-secret')
     expect(fetchCalls[1]?.headers.get('upgrade')).toBe('websocket')
-    expect(externalServer.receivedCommands.map(cmd => cmd.method)).not.toContain('Browser.close')
+    expect(mock.browserDisconnectSpy).toHaveBeenCalledOnce()
   })
 
   it('includes provider name, status, and truncated body on failed WebSocket upgrade', async () => {
-    const longError = 'x'.repeat(260)
-    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(longError, { status: 403 }))
-
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('x'.repeat(260), { status: 403 }))
     const harness = createTestHarness({
       BROWSER_WEBSOCKET_URL: 'wss://chrome.browserless.io?token=bad',
     })
@@ -408,89 +398,62 @@ describe('native Browser Run CDP client', () => {
     )
   })
 
-  it('falls back to Target.createTarget and Target.closeTarget when createBrowserContext fails', async () => {
-    const externalServer = createMockCdpServer({ failCreateBrowserContext: true })
-    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
-      new Response(null, { status: 101, webSocket: externalServer.client }),
-    )
+  it('falls back to default context and closes owned page when createBrowserContext fails', async () => {
+    const mock = createMockBrowser({ failCreateBrowserContext: true })
+    const pair = new WebSocketPair()
+    connectSpy.mockResolvedValue(mock.browser)
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, { status: 101, webSocket: pair[0] }))
 
     const harness = createTestHarness({ BROWSER_WEBSOCKET_URL: 'wss://connect.browserbase.com' })
     await withBrowserPage(harness.env, {}, async page => page.url())
 
-    const createTargetCmd = externalServer.receivedCommands.find(cmd => cmd.method === 'Target.createTarget')
-    expect(createTargetCmd?.params).toEqual({ url: 'about:blank' })
-
-    const methods = externalServer.receivedCommands.map(cmd => cmd.method)
-    expect(methods).not.toContain('Target.disposeBrowserContext')
-    expect(methods).toContain('Target.closeTarget')
-    expect(methods).not.toContain('Browser.close')
+    expect(mock.defaultBrowserContextSpy).toHaveBeenCalledOnce()
+    expect(mock.contextCloseSpy).not.toHaveBeenCalled()
+    expect(mock.pageControls.closeSpy).toHaveBeenCalledOnce()
+    expect(mock.browserDisconnectSpy).toHaveBeenCalledOnce()
   })
 
-  it('falls back to Target.getTargets page target when createTarget fails without closing it', async () => {
-    const externalServer = createMockCdpServer({ failCreateBrowserContext: true, failCreateTarget: true })
-    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
-      new Response(null, { status: 101, webSocket: externalServer.client }),
-    )
+  it('falls back to existing page without closing it when newPage fails', async () => {
+    const mock = createMockBrowser({ failCreateBrowserContext: true, failNewPage: true })
+    const pair = new WebSocketPair()
+    connectSpy.mockResolvedValue(mock.browser)
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, { status: 101, webSocket: pair[0] }))
 
     const harness = createTestHarness({ BROWSER_WEBSOCKET_URL: 'wss://connect.steel.dev' })
     await withBrowserPage(harness.env, {}, async page => page.url())
 
-    const attachCmd = externalServer.receivedCommands.find(cmd => cmd.method === 'Target.attachToTarget')
-    expect(attachCmd?.params).toEqual({ targetId: 'existing-page-1', flatten: true })
-
-    const methods = externalServer.receivedCommands.map(cmd => cmd.method)
-    expect(methods).not.toContain('Target.closeTarget')
-    expect(methods).not.toContain('Browser.close')
+    expect(mock.contextCloseSpy).not.toHaveBeenCalled()
+    expect(mock.pageControls.closeSpy).not.toHaveBeenCalled()
+    expect(mock.browserDisconnectSpy).toHaveBeenCalledOnce()
   })
 
-  it('supports root session, missing Page.getFrameTree, and Runtime.evaluate content fallback', async () => {
-    const externalServer = createMockCdpServer({
-      failCreateBrowserContext: true,
-      failCreateTarget: true,
-      failGetTargets: true,
-      failGetFrameTree: true,
-      failDomGetDocument: true,
-      emitMainAndSubframe: true,
-      responseFrameId: 'other-frame-id',
-      navigateStatus: 202,
-      runtimeEvaluateValue: '<html><body>Fallback HTML</body></html>',
+  it('falls back to page.evaluate when page.content fails and rethrows original error for non-string results', async () => {
+    const fallbackMock = createMockBrowser({
+      contentError: new Error('DOM.getDocument not supported'),
+      evaluateResult: '<html><body>Fallback HTML</body></html>',
     })
-    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
-      new Response(null, { status: 101, webSocket: externalServer.client }),
+    launchSpy.mockResolvedValueOnce(fallbackMock.browser)
+    const harness = createTestHarness({ BROWSER: { fetch: vi.fn() } })
+
+    expect(await withBrowserPage(harness.env, {}, async page => page.content())).toBe(
+      '<html><body>Fallback HTML</body></html>',
     )
 
-    const harness = createTestHarness({ BROWSER_WEBSOCKET_URL: 'wss://cloud.lightpanda.io/ws' })
-    const result = await withBrowserPage(harness.env, {}, async page => {
-      const nav = await page.goto('https://example.com/lightpanda')
-      const html = await page.content()
-      return { nav, url: page.url(), html }
+    const badEvalMock = createMockBrowser({
+      contentError: new Error('DOM.getDocument not supported'),
+      evaluateResult: 123,
     })
+    launchSpy.mockResolvedValueOnce(badEvalMock.browser)
 
-    expect(result.nav.status).toBe(202)
-    expect(result.url).toBe('https://example.com/lightpanda')
-    expect(result.html).toBe('<html><body>Fallback HTML</body></html>')
-    expect(externalServer.receivedCommands.every(cmd => cmd.sessionId === undefined)).toBe(true)
-    expect(externalServer.receivedCommands.map(cmd => cmd.method)).toContain('Runtime.evaluate')
-  })
-
-  it('rethrows the original DOM error when Runtime.evaluate fallback returns a non-string', async () => {
-    const externalServer = createMockCdpServer({
-      failDomGetDocument: true,
-      runtimeEvaluateValue: 123,
-    })
-    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
-      new Response(null, { status: 101, webSocket: externalServer.client }),
-    )
-
-    const harness = createTestHarness({ BROWSER_WEBSOCKET_URL: 'wss://cloud.lightpanda.io/ws' })
     await expect(withBrowserPage(harness.env, {}, async page => page.content())).rejects.toThrow(
       'DOM.getDocument not supported',
     )
   })
 
-  it('propagates Fetch.enable failures instead of swallowing SSRF interception errors', async () => {
-    const mock = createMockCdpBrowser({ failFetchEnable: true })
-    const harness = createTestHarness({ BROWSER: mock.browser })
+  it('propagates setRequestInterception failures instead of swallowing SSRF interception errors', async () => {
+    const mock = createMockBrowser({ failSetRequestInterception: true })
+    launchSpy.mockResolvedValue(mock.browser)
+    const harness = createTestHarness({ BROWSER: { fetch: vi.fn() } })
 
     await expect(
       withBrowserPage(harness.env, {}, async page => {

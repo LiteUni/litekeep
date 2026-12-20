@@ -22,6 +22,7 @@ import { feedsRoute } from './routes/feeds'
 import { healthRoute } from './routes/health'
 import { highlightsRoute } from './routes/highlights'
 import { importSessionsRoute } from './routes/import-sessions'
+import { internalQueueRoute } from './routes/internal-queue'
 import { invitesRoute } from './routes/invites'
 import { listsRoute } from './routes/lists'
 import { problemReportsRoute } from './routes/problem-reports'
@@ -73,7 +74,7 @@ export function getOpenApiDocument() {
 
 /** Builds the LiteKeep Hono app with per-request D1/auth, REST API v1, public routes, and ASSETS fallback */
 export function createApp(options: CreateAppOptions = {}) {
-  const resolveDb = options.createDb ?? (env => createDb(env.DB as D1Database))
+  const resolveDb = options.createDb ?? (env => createDb(env))
   const resolveAuth = options.createAuth ?? defaultCreateAuth
 
   const app = new Hono<WorkerHonoEnv>()
@@ -118,7 +119,10 @@ export function createApp(options: CreateAppOptions = {}) {
     return resolveAuth(c.env, db).handler(c.req.raw)
   })
 
-  app.route('/api/health', healthRoute).route('/api/version', versionRoute)
+  app
+    .route('/api/health', healthRoute)
+    .route('/api/version', versionRoute)
+    .route('/api/internal/queue', internalQueueRoute)
 
   app.use('/api/*', createContextMiddleware(options))
 

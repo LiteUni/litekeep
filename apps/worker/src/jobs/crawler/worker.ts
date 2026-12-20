@@ -7,6 +7,7 @@ import type { EnqueueOptions } from '@liteuni/litekeep-shared/queueing'
 import {
   ASSET_TYPES,
   AssetPreprocessingQueue,
+  checkRateLimit,
   EmbeddingsQueue,
   IMAGE_ASSET_TYPES,
   newAssetId,
@@ -26,7 +27,6 @@ import { getServerConfig } from '@liteuni/litekeep-shared/config'
 import { BookmarkTypes } from '@liteuni/litekeep-shared/schemas/bookmarks'
 import { eq, sql } from 'drizzle-orm'
 import { fileTypeFromBuffer } from 'file-type'
-import { checkRateLimit } from '../../utils/rate-limit'
 import { getBookmarkDetails, markCrawlFailureAndClearPending, replaceAssetStatements } from '../job-utils'
 import { readBodyWithLimit, safeFetch } from '../network'
 import { archiveHtmlPage } from './archive'

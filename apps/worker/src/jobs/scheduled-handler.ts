@@ -10,7 +10,7 @@ import { archiveCompletedImportSessions, processImportStagingBatch } from './imp
 export async function handleScheduled(controller: ScheduledController, env: LitekeepEnv): Promise<void> {
   logger.setLevel(getServerConfig(env).logLevel)
   await initEventLogger('worker', env)
-  const db = createDb(env.DB as D1Database)
+  const db = createDb(env)
   const now = new Date(controller.scheduledTime)
 
   if (controller.cron === '0 0 * * *') {

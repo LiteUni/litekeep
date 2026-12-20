@@ -167,9 +167,9 @@ export interface RateLimiterBinding {
 
 /** Structural equivalent of Worker Env so browser packages avoid @cloudflare/workers-types */
 export interface LitekeepEnv {
-  DB: D1DatabaseBinding
-  ASSETS_BUCKET: R2BucketBinding
-  QUEUE: QueueBinding
+  DB?: D1DatabaseBinding
+  ASSETS_BUCKET?: R2BucketBinding
+  QUEUE?: QueueBinding
   BROWSER?: FetcherBinding
   AI?: WorkersAiBinding
   VECTORIZE?: VectorizeIndexBinding
@@ -232,6 +232,26 @@ export interface LitekeepEnv {
   BROWSER_WEB_URL?: string
   BROWSER_API_KEY?: string
   BROWSER_HEADERS?: string
+  LIBSQL_URL?: string
+  LIBSQL_AUTH_TOKEN?: string
+  S3_ENDPOINT?: string
+  S3_BUCKET?: string
+  S3_REGION?: string
+  S3_ACCESS_KEY_ID?: string
+  S3_SECRET_ACCESS_KEY?: string
+  S3_SESSION_TOKEN?: string
+  S3_FORCE_PATH_STYLE?: string
+  QUEUE_HTTP_URL?: string
+  QUEUE_AUTH_TOKEN?: string
+  QUEUE_WEBHOOK_SECRET?: string
+  QUEUE_HEADERS?: string
+  VECTOR_STORE_URL?: string
+  VECTOR_STORE_API_KEY?: string
+  VECTOR_STORE_COLLECTION?: string
+  IMAGES_HTTP_URL?: string
+  IMAGES_AUTH_TOKEN?: string
+  REDIS_REST_URL?: string
+  REDIS_REST_TOKEN?: string
   CRAWLER_JOB_TIMEOUT_SEC?: string
   CRAWLER_NAVIGATE_TIMEOUT_SEC?: string
   CRAWLER_CHALLENGE_WAIT_SEC?: string
