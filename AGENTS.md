@@ -14,7 +14,7 @@ This document provides context about the LiteKeep monorepo for AI agents and con
 
 ### Applications (`apps/`)
 
-- `worker`: Cloudflare Workers entrypoint (`@liteuni/litekeep-worker`, `minify: true`, queue consumer `max_batch_size: 1`) serving `/api/*`, `/.well-known/*`, static frontend assets from `../web/dist`, Queue consumers, and Cron handlers using a zero-dependency native Browser Run CDP client over `env.BROWSER`
+- `worker`: Cloudflare Workers entrypoint (`@liteuni/litekeep-worker`, `minify: true`, queue consumer `max_batch_size: 1`) serving `/api/*`, `/.well-known/*`, static frontend assets from `../web/dist`, Queue consumers, and Cron handlers using a zero-dependency native CDP client supporting `BROWSER_WEBSOCKET_URL`, `BROWSER_WEB_URL`, `BROWSER_API_KEY`, `BROWSER_HEADERS`, and `env.BROWSER`
 - `web`: Solid.js v2 SPA (`@liteuni/litekeep-web`), built with Vite into `dist/`
 - `browser-extension`: Chrome/Firefox MV3 extension (`@liteuni/litekeep-browser-extension`) built with Solid.js v2 and `@crxjs/vite-plugin`
 - `cli`: Publishable `clerc` CLI (`@liteuni/litekeep-cli`)
@@ -22,7 +22,7 @@ This document provides context about the LiteKeep monorepo for AI agents and con
 
 ### Packages (`packages/`) & Tools (`tools/`)
 
-- `shared`: Config (`768`-dim embedding default when Workers AI is active, `1536` otherwise), `LitekeepEnv` structural binding interfaces, Zod schemas, search query parser, `fetch` / Workers AI inference clients (`isRemoteOnlyBindingError`), zero-dependency `O(n)` Unicode prompt truncation, import/export, shared helpers (`@liteuni/litekeep-shared`)
+- `shared`: Config (`768`-dim embedding default when Workers AI is active, `1536` otherwise; external CDP and `env.BROWSER` provider resolution), `LitekeepEnv` structural binding interfaces, Zod schemas, search query parser, `fetch` / Workers AI inference clients (`isRemoteOnlyBindingError`), zero-dependency `O(n)` Unicode prompt truncation, import/export, shared helpers (`@liteuni/litekeep-shared`)
 - `db`: SQLite/D1 Drizzle schema and migrations including `bookmarks_fts` FTS5 (`@liteuni/litekeep-db`)
 - `core`: Domain services, Web Crypto PBKDF2-SHA256 password hashing (with lazy `bcryptjs` fallback for legacy hashes), auth helpers, email, R2 asset storage, Cloudflare Images optimization, Cloudflare Queues wrappers, D1 FTS5 and Vectorize search, rate limiting, rule engine (`@liteuni/litekeep-core`)
 - `open-api`: OpenAPI 3.1 generator and committed spec (`@liteuni/litekeep-open-api`)
@@ -59,7 +59,7 @@ Filter any command to one package with `pnpm --filter @liteuni/litekeep-<pkg> ru
 - Keep `packages/open-api` and `packages/sdk` (`pnpm --filter @liteuni/litekeep-open-api run generate` and `pnpm --filter @liteuni/litekeep-sdk run generate`) in sync when API routes or schemas change.
 - Design D1 queries for multi-tenant scale with targeted lookups and indexes. D1 does not support `db.transaction()` or synchronous `.run()`/`.all()`/`.get()`: read with `await`, then perform atomic multi-statement writes with `await ctx.db.batch([...])`.
 - Keep `packages/shared`, `packages/core`, and `apps/worker` free of Node-only native/runtime dependencies so everything runs inside Cloudflare Workers (`workerd`).
-- Thread `ctx.db` and `ctx.env` through services and enforce role and ownership checks via `packages/core` auth/context helpers; keep optional bindings (`BROWSER`, `AI`, `VECTORIZE`, `IMAGES`, `EMAIL`, `RATE_LIMITER`) and external services opt-in, and handle offline `isRemoteOnlyBindingError` failures in queue workers by clearing pending statuses instead of retrying.
+- Thread `ctx.db` and `ctx.env` through services and enforce role and ownership checks via `packages/core` auth/context helpers; keep optional bindings (`BROWSER`, `AI`, `VECTORIZE`, `IMAGES`, `EMAIL`, `RATE_LIMITER`) and external services (including external CDP endpoints overriding `BROWSER`) opt-in, and handle offline `isRemoteOnlyBindingError` failures in queue workers by clearing pending statuses instead of retrying.
 - Keep the Worker bundle under the Cloudflare Workers Free plan `3 MiB` gzip limit (`minify: true`, native CDP, zero-dependency prompt truncation, PBKDF2-SHA256 auth).
 - Follow TypeScript 7 (`erasableSyntaxOnly`, `verbatimModuleSyntax`, `strict`) and Solid.js v2 conventions (`solid-js` + `@solidjs/web`, never destructure `props`).
 - Keep UI strings concise in `apps/web/src/i18n/en.json`.

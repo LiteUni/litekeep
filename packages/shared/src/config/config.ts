@@ -1,3 +1,4 @@
+import type { BrowserProviderConfig, CdpFetchTarget } from './browser'
 import type {
   D1DatabaseBinding,
   D1PreparedStatementBinding,
@@ -29,6 +30,14 @@ import type {
   WorkersAiBinding,
 } from './env'
 import { z } from 'zod'
+import {
+  browserEnvShape,
+  detectCdpProviderName,
+  discoverCdpWebSocketTarget,
+  isBrowserConfigured,
+  prepareCdpFetchTarget,
+  resolveBrowserConfig,
+} from './browser'
 
 export type {
   D1DatabaseBinding,
@@ -59,6 +68,16 @@ export type {
   VectorizeQueryOptionsBinding,
   VectorizeVectorBinding,
   WorkersAiBinding,
+}
+
+export {
+  detectCdpProviderName,
+  discoverCdpWebSocketTarget,
+  isBrowserConfigured,
+  prepareCdpFetchTarget,
+  resolveBrowserConfig,
+  type BrowserProviderConfig,
+  type CdpFetchTarget,
 }
 
 function hasText(value: string | undefined): value is string {
@@ -143,7 +162,7 @@ const envSchema = z.object({
     .transform(val => val.split(',')),
   OCR_CONFIDENCE_THRESHOLD: z.coerce.number().default(50),
   OCR_USE_LLM: stringBool('false'),
-  CRAWLER_HEADLESS_BROWSER: stringBool('true'),
+  ...browserEnvShape,
   CRAWLER_JOB_TIMEOUT_SEC: z.coerce.number().default(60),
   CRAWLER_NAVIGATE_TIMEOUT_SEC: z.coerce.number().default(30),
   CRAWLER_CHALLENGE_WAIT_SEC: z.coerce.number().default(15),
@@ -342,6 +361,10 @@ function buildServerConfigObject(val: z.infer<typeof envSchema>, envBindings: { 
     },
     crawler: {
       headlessBrowser: val.CRAWLER_HEADLESS_BROWSER,
+      browserWebsocketUrl: val.BROWSER_WEBSOCKET_URL,
+      browserWebUrl: val.BROWSER_WEB_URL,
+      browserApiKey: val.BROWSER_API_KEY,
+      browserHeaders: val.BROWSER_HEADERS,
       jobTimeoutSec: val.CRAWLER_JOB_TIMEOUT_SEC,
       navigateTimeoutSec: val.CRAWLER_NAVIGATE_TIMEOUT_SEC,
       challengeWaitSec: val.CRAWLER_CHALLENGE_WAIT_SEC,

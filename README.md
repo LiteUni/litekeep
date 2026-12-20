@@ -15,7 +15,7 @@ devenv shell -- pnpm --filter @liteuni/litekeep-worker exec wrangler d1 migratio
 devenv shell -- pnpm --filter @liteuni/litekeep-worker exec wrangler deploy
 ```
 
-Auth uses Web Crypto PBKDF2-SHA256, and Browser Run uses a native CDP client over `env.BROWSER`.
+Auth uses Web Crypto PBKDF2-SHA256, and browser crawling and screenshotting support Cloudflare Browser Run (`env.BROWSER`) or any external CDP service (`BROWSER_WEBSOCKET_URL` / `BROWSER_WEB_URL`).
 
 ### Local Development
 

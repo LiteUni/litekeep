@@ -1,8 +1,14 @@
-import type { FetcherBinding, LitekeepEnv } from '@liteuni/litekeep-shared/config'
+import type { BrowserProviderConfig, LitekeepEnv } from '@liteuni/litekeep-shared/config'
+import {
+  discoverCdpWebSocketTarget,
+  prepareCdpFetchTarget,
+  resolveBrowserConfig,
+} from '@liteuni/litekeep-shared/config'
 import { base64ToBytes } from '../../utils/encoding'
 
-const cdpBaseUrl = 'http://fake.host/v1/devtools/browser'
+const cloudflareCdpBaseUrl = 'http://fake.host/v1/devtools/browser'
 const defaultCommandTimeoutMs = 30_000
+const maxUpgradeErrorBodyChars = 200
 const networkIdleQuietMs = 500
 const textDecoder = new TextDecoder()
 
@@ -241,25 +247,49 @@ function createCdpClient(ws: WebSocket): CdpClient {
   return { send, on, waitForEvent, close }
 }
 
-async function openBrowserSession(browser: FetcherBinding): Promise<WebSocket> {
-  const createRes = await browser.fetch(cdpBaseUrl, { method: 'POST' })
-  if (!createRes.ok) {
-    throw new Error(`Browser Run session creation failed (${createRes.status})`)
+interface BrowserCleanupState {
+  browserContextId: string | null
+  createdTargetId: string | null
+}
+
+async function extractUpgradeWebSocket(providerName: string, response: Response): Promise<WebSocket> {
+  const ws = (response as Response & { webSocket?: WebSocket | null }).webSocket
+  if (ws) {
+    return ws
   }
-  const sessionBody = await createRes.json<{ sessionId?: string }>()
-  if (typeof sessionBody.sessionId !== 'string' || sessionBody.sessionId.length === 0) {
-    throw new Error('Browser Run session response missing sessionId')
+  const body = (await response.text().catch(() => '')).trim().slice(0, maxUpgradeErrorBodyChars)
+  const detail = body.length > 0 ? `: ${body}` : ''
+  throw new Error(`${providerName} WebSocket upgrade failed (${response.status})${detail}`)
+}
+
+async function openBrowserSession(config: BrowserProviderConfig): Promise<WebSocket> {
+  if (config.kind === 'cloudflare-binding') {
+    const createRes = await config.binding.fetch(cloudflareCdpBaseUrl, { method: 'POST' })
+    if (!createRes.ok) {
+      throw new Error(`${config.providerName} session creation failed (${createRes.status})`)
+    }
+    const sessionBody = await createRes.json<{ sessionId?: string }>()
+    if (typeof sessionBody.sessionId !== 'string' || sessionBody.sessionId.length === 0) {
+      throw new Error(`${config.providerName} session response missing sessionId`)
+    }
+
+    const wsRes = await config.binding.fetch(`${cloudflareCdpBaseUrl}/${encodeURIComponent(sessionBody.sessionId)}`, {
+      method: 'GET',
+      headers: { Upgrade: 'websocket' },
+    })
+    return extractUpgradeWebSocket(config.providerName, wsRes)
   }
 
-  const wsRes = await browser.fetch(`${cdpBaseUrl}/${encodeURIComponent(sessionBody.sessionId)}`, {
+  const target =
+    config.kind === 'web'
+      ? await discoverCdpWebSocketTarget(config.endpointUrl, { apiKey: config.apiKey, headers: config.headers })
+      : prepareCdpFetchTarget(config.endpointUrl, { apiKey: config.apiKey, headers: config.headers })
+
+  const wsRes = await fetch(target.httpUrl, {
     method: 'GET',
-    headers: { Upgrade: 'websocket' },
+    headers: { ...target.headers, Upgrade: 'websocket' },
   })
-  const ws = (wsRes as Response & { webSocket?: WebSocket | null }).webSocket
-  if (!ws) {
-    throw new Error(`Browser Run WebSocket upgrade failed (${wsRes.status})`)
-  }
-  return ws
+  return extractUpgradeWebSocket(config.providerName, wsRes)
 }
 
 async function waitForNetworkIdle(
@@ -296,7 +326,12 @@ async function waitForNetworkIdle(
   })
 }
 
-function createBrowserPage(cdp: CdpClient, sessionId: string, mainFrameId: string, initialUrl: string): BrowserPage {
+function createBrowserPage(
+  cdp: CdpClient,
+  sessionId: string | undefined,
+  mainFrameId: string,
+  initialUrl: string,
+): BrowserPage {
   let currentUrl = initialUrl
   const inFlightRequests = new Set<string>()
   const networkListeners = new Set<() => void>()
@@ -313,7 +348,11 @@ function createBrowserPage(cdp: CdpClient, sessionId: string, mainFrameId: strin
       return
     }
     const frame = asRecord(params.frame)
-    if (frame?.id === mainFrameId && typeof frame.url === 'string') {
+    if (!frame) {
+      return
+    }
+    const isMainFrame = mainFrameId === '' ? frame.parentId === undefined : frame.id === mainFrameId
+    if (isMainFrame && typeof frame.url === 'string') {
       currentUrl = frame.url
     }
   })
@@ -381,7 +420,10 @@ function createBrowserPage(cdp: CdpClient, sessionId: string, mainFrameId: strin
       inFlightRequests.clear()
 
       const removeResponseListener = cdp.on('Network.responseReceived', (params, eventSessionId) => {
-        if (eventSessionId !== sessionId || params.type !== 'Document' || params.frameId !== mainFrameId) {
+        if (eventSessionId !== sessionId || params.type !== 'Document') {
+          return
+        }
+        if (mainFrameId !== '' && params.frameId !== mainFrameId) {
           return
         }
         const response = asRecord(params.response)
@@ -440,13 +482,28 @@ function createBrowserPage(cdp: CdpClient, sessionId: string, mainFrameId: strin
     },
 
     async content() {
-      const doc = await sendTarget('DOM.getDocument', { depth: 0 })
-      const root = asRecord(doc.root)
-      if (typeof root?.nodeId !== 'number') {
-        throw new TypeError('CDP DOM.getDocument returned no root nodeId')
+      try {
+        const doc = await sendTarget('DOM.getDocument', { depth: 0 })
+        const root = asRecord(doc.root)
+        if (typeof root?.nodeId !== 'number') {
+          throw new TypeError('CDP DOM.getDocument returned no root nodeId')
+        }
+        const result = await sendTarget('DOM.getOuterHTML', { nodeId: root.nodeId })
+        return typeof result.outerHTML === 'string' ? result.outerHTML : ''
+      } catch (domError) {
+        // Partial-DOM engines such as Lightpanda may not implement DOM.getDocument
+        const evaluated = await sendTarget('Runtime.evaluate', {
+          expression: 'document.documentElement ? document.documentElement.outerHTML : ""',
+          returnByValue: true,
+        }).catch(() => {
+          throw domError
+        })
+        const value = asRecord(evaluated.result)?.value
+        if (typeof value !== 'string') {
+          throw domError
+        }
+        return value
       }
-      const result = await sendTarget('DOM.getOuterHTML', { nodeId: root.nodeId })
-      return typeof result.outerHTML === 'string' ? result.outerHTML : ''
     },
 
     async screenshot(options = {}) {
@@ -484,20 +541,75 @@ function createBrowserPage(cdp: CdpClient, sessionId: string, mainFrameId: strin
   }
 }
 
-async function setupTargetPage(
+async function attachExistingPageTarget(
   cdp: CdpClient,
-  browserContextId: string,
-  options: BrowserPageOptions,
-): Promise<BrowserPage> {
-  const target = await cdp.send('Target.createTarget', { url: 'about:blank', browserContextId })
-  if (typeof target.targetId !== 'string') {
-    throw new TypeError('CDP Target.createTarget returned no targetId')
+): Promise<{ sessionId: string | undefined; targetId: string | null }> {
+  try {
+    const targets = await cdp.send('Target.getTargets', {})
+    const targetInfos = Array.isArray(targets.targetInfos) ? targets.targetInfos : []
+    for (const rawTarget of targetInfos) {
+      const targetInfo = asRecord(rawTarget)
+      if (targetInfo?.type !== 'page' || typeof targetInfo.targetId !== 'string' || targetInfo.targetId.length === 0) {
+        continue
+      }
+      const attached = await cdp.send('Target.attachToTarget', { targetId: targetInfo.targetId, flatten: true })
+      if (typeof attached.sessionId === 'string' && attached.sessionId.length > 0) {
+        return { sessionId: attached.sessionId, targetId: targetInfo.targetId }
+      }
+      break
+    }
+  } catch {
+    // Direct /devtools/page/<id> WebSockets operate directly on the root session
   }
-  const attached = await cdp.send('Target.attachToTarget', { targetId: target.targetId, flatten: true })
-  if (typeof attached.sessionId !== 'string') {
+  return { sessionId: undefined, targetId: null }
+}
+
+async function attachTargetSession(
+  cdp: CdpClient,
+  cleanupState: BrowserCleanupState,
+): Promise<{ sessionId: string | undefined; targetId: string | null }> {
+  try {
+    const context = await cdp.send('Target.createBrowserContext', { disposeOnDetach: true })
+    if (typeof context.browserContextId === 'string' && context.browserContextId.length > 0) {
+      cleanupState.browserContextId = context.browserContextId
+    }
+  } catch {
+    // Providers without multi-context support reuse the default browser context
+  }
+
+  let targetId: string | null = null
+  try {
+    const createParams =
+      cleanupState.browserContextId !== null
+        ? { url: 'about:blank', browserContextId: cleanupState.browserContextId }
+        : { url: 'about:blank' }
+    const target = await cdp.send('Target.createTarget', createParams)
+    if (typeof target.targetId !== 'string' || target.targetId.length === 0) {
+      throw new TypeError('CDP Target.createTarget returned no targetId')
+    }
+    targetId = target.targetId
+    cleanupState.createdTargetId = target.targetId
+  } catch {
+    // Single-tab SaaS sessions and direct page WebSockets disallow Target.createTarget
+  }
+
+  if (targetId === null) {
+    return attachExistingPageTarget(cdp)
+  }
+
+  const attached = await cdp.send('Target.attachToTarget', { targetId, flatten: true })
+  if (typeof attached.sessionId !== 'string' || attached.sessionId.length === 0) {
     throw new TypeError('CDP Target.attachToTarget returned no sessionId')
   }
-  const sessionId = attached.sessionId
+  return { sessionId: attached.sessionId, targetId }
+}
+
+async function setupTargetPage(
+  cdp: CdpClient,
+  cleanupState: BrowserCleanupState,
+  options: BrowserPageOptions,
+): Promise<BrowserPage> {
+  const { sessionId, targetId } = await attachTargetSession(cdp, cleanupState)
 
   await Promise.all([
     cdp.send('Page.enable', {}, { sessionId }),
@@ -524,40 +636,55 @@ async function setupTargetPage(
     )
   }
 
-  const tree = await cdp.send('Page.getFrameTree', {}, { sessionId })
-  const frameTree = asRecord(tree.frameTree)
-  const frame = asRecord(frameTree?.frame)
-  const mainFrameId = typeof frame?.id === 'string' ? frame.id : ''
-  const initialUrl = typeof frame?.url === 'string' ? frame.url : 'about:blank'
+  let mainFrameId = targetId ?? ''
+  let initialUrl = 'about:blank'
+  try {
+    const tree = await cdp.send('Page.getFrameTree', {}, { sessionId })
+    const frameTree = asRecord(tree.frameTree)
+    const frame = asRecord(frameTree?.frame)
+    if (typeof frame?.id === 'string') {
+      mainFrameId = frame.id
+    }
+    if (typeof frame?.url === 'string') {
+      initialUrl = frame.url
+    }
+  } catch {
+    // Minimal CDP servers may omit Page.getFrameTree
+  }
   return createBrowserPage(cdp, sessionId, mainFrameId, initialUrl)
 }
 
-/** Launches a Cloudflare Browser Run session over native CDP WebSocket and guarantees cleanup */
+/** Launches a configured CDP browser session over native WebSocket and guarantees cleanup */
 export async function withBrowserPage<T>(
   env: LitekeepEnv,
   options: BrowserPageOptions,
   fn: (page: BrowserPage) => Promise<T>,
 ): Promise<T> {
-  if (!env.BROWSER) {
-    throw new Error('BROWSER binding is not available')
+  const config = resolveBrowserConfig(env)
+  if (!config) {
+    throw new Error('No browser provider is configured')
   }
 
-  const ws = await openBrowserSession(env.BROWSER)
+  const ws = await openBrowserSession(config)
   const cdp = createCdpClient(ws)
-  let browserContextId: string | null = null
+  const cleanupState: BrowserCleanupState = {
+    browserContextId: null,
+    createdTargetId: null,
+  }
   try {
-    const context = await cdp.send('Target.createBrowserContext', { disposeOnDetach: true })
-    if (typeof context.browserContextId !== 'string') {
-      throw new TypeError('CDP Target.createBrowserContext returned no browserContextId')
-    }
-    browserContextId = context.browserContextId
-    const page = await setupTargetPage(cdp, browserContextId, options)
+    const page = await setupTargetPage(cdp, cleanupState, options)
     return await fn(page)
   } finally {
-    if (browserContextId !== null) {
-      await cdp.send('Target.disposeBrowserContext', { browserContextId }).catch(() => undefined)
+    if (cleanupState.browserContextId !== null) {
+      await cdp
+        .send('Target.disposeBrowserContext', { browserContextId: cleanupState.browserContextId })
+        .catch(() => undefined)
+    } else if (cleanupState.createdTargetId !== null) {
+      await cdp.send('Target.closeTarget', { targetId: cleanupState.createdTargetId }).catch(() => undefined)
     }
-    await cdp.send('Browser.close', {}).catch(() => undefined)
+    if (config.kind === 'cloudflare-binding') {
+      await cdp.send('Browser.close', {}).catch(() => undefined)
+    }
     cdp.close()
   }
 }

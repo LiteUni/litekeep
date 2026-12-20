@@ -1,6 +1,6 @@
 import type { AuthedContext } from '../context/context'
 import { assets, bookmarkAssets, bookmarkLinks, bookmarks, sessions, users } from '@liteuni/litekeep-db/schema'
-import { getServerConfig } from '@liteuni/litekeep-shared/config'
+import { discoverCdpWebSocketTarget, getServerConfig, resolveBrowserConfig } from '@liteuni/litekeep-shared/config'
 import logger from '@liteuni/litekeep-shared/logger'
 import {
   resetPasswordSchema,
@@ -124,12 +124,36 @@ async function checkVectorStoreConnection(ctx: AuthedContext): Promise<Connectio
   return status
 }
 
-function checkBrowserConnection(ctx: AuthedContext): ConnectionStatus {
-  const configured = ctx.env.BROWSER !== undefined
-  return {
-    configured,
-    connected: configured,
-    pluginName: 'Cloudflare Browser Run',
+async function checkBrowserConnection(ctx: AuthedContext): Promise<ConnectionStatus> {
+  const browser = resolveBrowserConfig(ctx.env)
+  if (browser === null) {
+    return { configured: false, connected: false }
+  }
+  if (browser.kind !== 'web') {
+    return {
+      configured: true,
+      connected: true,
+      pluginName: browser.providerName,
+    }
+  }
+  try {
+    await discoverCdpWebSocketTarget(browser.endpointUrl, {
+      apiKey: browser.apiKey,
+      headers: browser.headers,
+      timeoutMs: 5_000,
+    })
+    return {
+      configured: true,
+      connected: true,
+      pluginName: browser.providerName,
+    }
+  } catch (error) {
+    return {
+      configured: true,
+      connected: false,
+      pluginName: browser.providerName,
+      error: formatConnectionError(error),
+    }
   }
 }
 
@@ -607,11 +631,15 @@ export const adminService = {
     assertAdmin(ctx)
     assertApiKeyScope(ctx, getAdminApiKeyScope('system', 'read'))
 
-    const [searchEngine, vectorStore] = await Promise.all([checkSearchConnection(ctx), checkVectorStoreConnection(ctx)])
+    const [searchEngine, vectorStore, browser] = await Promise.all([
+      checkSearchConnection(ctx),
+      checkVectorStoreConnection(ctx),
+      checkBrowserConnection(ctx),
+    ])
 
     return {
       searchEngine,
-      browser: checkBrowserConnection(ctx),
+      browser,
       queue: checkQueueConnection(ctx),
       vectorStore,
       storage: checkStorageConnection(ctx),

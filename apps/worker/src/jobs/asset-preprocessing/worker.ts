@@ -12,7 +12,7 @@ import {
   triggerSearchReindex,
 } from '@liteuni/litekeep-core'
 import { assets, AssetTypes, bookmarkAssets, bookmarks } from '@liteuni/litekeep-db/schema'
-import { getServerConfig } from '@liteuni/litekeep-shared/config'
+import { getServerConfig, isBrowserConfigured } from '@liteuni/litekeep-shared/config'
 import { buildOCRMessages, InferenceClientFactory, isRemoteOnlyBindingError } from '@liteuni/litekeep-shared/inference'
 import logger from '@liteuni/litekeep-shared/logger'
 import { eq } from 'drizzle-orm'
@@ -56,7 +56,7 @@ async function extractImageText(
 }
 
 async function renderPdfFirstPageScreenshot(env: LitekeepEnv, pdfBytes: Uint8Array): Promise<Uint8Array | null> {
-  if (!env.BROWSER) {
+  if (!isBrowserConfigured(env)) {
     return null
   }
   try {

@@ -54,7 +54,7 @@ Cookies are shared across ports on the same host, so another worktree's cookie w
 ## 3. Optional bindings and env vars
 
 - **D1 FTS5 & Queues & R2**: work locally out of the box inside `wrangler dev --local`.
-- **Browser Run (`BROWSER`)**: skipped cleanly with HTTP fetch fallback when unbound or remote browsing is unavailable locally.
+- **Browser (`BROWSER` / external CDP)**: set `BROWSER_WEBSOCKET_URL` or `BROWSER_WEB_URL` (with optional `BROWSER_API_KEY` and `BROWSER_HEADERS`) to override Browser Run (`BROWSER`); skipped cleanly with HTTP fetch fallback when unbound or remote browsing is unavailable locally.
 - **Inference (`AI` / `OPENAI_API_KEY`)**: set `OPENAI_API_KEY` (and optional `OPENAI_BASE_URL`) for OpenAI-compatible inference, or bind Workers AI (`AI`).
 - **Vectorize (`VECTORIZE`)**: optional semantic/hybrid search binding.
 - **Video downloader**: set `VIDEO_DOWNLOADER_URL` (and optional `VIDEO_DOWNLOADER_TOKEN`) to enable video downloads.

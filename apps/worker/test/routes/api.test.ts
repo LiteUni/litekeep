@@ -1,5 +1,5 @@
 import { indexBookmarkFts } from '@liteuni/litekeep-core'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createTestHarness, resetWorkerTestState, signUpAndCreateApiKey } from '../support/app-harness'
 
 // Valid 1x1 PNG (67 bytes)
@@ -11,6 +11,10 @@ const samplePngBytes = Uint8Array.from(
 describe('worker HTTP API routes', () => {
   beforeEach(async () => {
     await resetWorkerTestState()
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
   })
 
   it('serves health, version, config, well-known, and SPA fallback via ASSETS', async () => {
@@ -358,5 +362,72 @@ describe('worker HTTP API routes', () => {
     expect(connectionsText).toContain('Cloudflare D1 FTS5')
     expect(connectionsText).toContain('Cloudflare Queues')
     expect(connectionsText).toContain('Cloudflare R2')
+  })
+
+  it('reports external CDP browser provider names and probes /json/version on admin connections', async () => {
+    const harness = createTestHarness()
+    const auth = await signUpAndCreateApiKey(harness, {
+      name: 'Admin',
+      email: 'cdp-admin@example.com',
+      password: 'password1234',
+    })
+    const headers = { Authorization: `Bearer ${auth.apiKey}` }
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      if (url === 'https://cdp.example.com/browser/json/version') {
+        return new Response(JSON.stringify({ webSocketDebuggerUrl: 'ws://127.0.0.1:9222/devtools/browser/1' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
+      return new Response('unavailable', { status: 503 })
+    })
+
+    const browserlessRes = await harness.request(
+      '/api/v1/admin/connections',
+      { headers },
+      { BROWSER_WEBSOCKET_URL: 'wss://chrome.browserless.io?token=test' },
+    )
+    expect(browserlessRes.status).toBe(200)
+    expect(await browserlessRes.json<{ browser: unknown }>()).toMatchObject({
+      browser: { configured: true, connected: true, pluginName: 'Browserless' },
+    })
+
+    const browserbaseRes = await harness.request(
+      '/api/v1/admin/connections',
+      { headers },
+      { BROWSER_WEBSOCKET_URL: 'wss://connect.browserbase.com?apiKey=test' },
+    )
+    expect(browserbaseRes.status).toBe(200)
+    expect(await browserbaseRes.json<{ browser: unknown }>()).toMatchObject({
+      browser: { configured: true, connected: true, pluginName: 'Browserbase' },
+    })
+    expect(fetchSpy).not.toHaveBeenCalled()
+
+    const webOkRes = await harness.request(
+      '/api/v1/admin/connections',
+      { headers },
+      { BROWSER_WEB_URL: 'https://cdp.example.com/browser' },
+    )
+    expect(webOkRes.status).toBe(200)
+    expect(await webOkRes.json<{ browser: unknown }>()).toMatchObject({
+      browser: { configured: true, connected: true, pluginName: 'CDP (cdp.example.com)' },
+    })
+    expect(fetchSpy).toHaveBeenCalledTimes(1)
+
+    const webFailRes = await harness.request(
+      '/api/v1/admin/connections',
+      { headers },
+      { BROWSER_WEB_URL: 'https://down.example.com/browser' },
+    )
+    expect(webFailRes.status).toBe(200)
+    expect(await webFailRes.json<{ browser: unknown }>()).toMatchObject({
+      browser: {
+        configured: true,
+        connected: false,
+        pluginName: 'CDP (down.example.com)',
+        error: 'CDP discovery failed (503)',
+      },
+    })
   })
 })

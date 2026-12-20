@@ -228,6 +228,10 @@ export interface LitekeepEnv {
   OCR_CONFIDENCE_THRESHOLD?: string
   OCR_USE_LLM?: string
   CRAWLER_HEADLESS_BROWSER?: string
+  BROWSER_WEBSOCKET_URL?: string
+  BROWSER_WEB_URL?: string
+  BROWSER_API_KEY?: string
+  BROWSER_HEADERS?: string
   CRAWLER_JOB_TIMEOUT_SEC?: string
   CRAWLER_NAVIGATE_TIMEOUT_SEC?: string
   CRAWLER_CHALLENGE_WAIT_SEC?: string

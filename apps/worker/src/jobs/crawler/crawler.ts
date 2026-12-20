@@ -1,7 +1,7 @@
 import type { ParseHtmlOutput } from './html/parse-html'
 import type { LitekeepEnv } from '@liteuni/litekeep-shared/config'
 import { ASSET_TYPES } from '@liteuni/litekeep-core'
-import { getServerConfig } from '@liteuni/litekeep-shared/config'
+import { getServerConfig, isBrowserConfigured } from '@liteuni/litekeep-shared/config'
 import logger from '@liteuni/litekeep-shared/logger'
 import { readBodyWithLimit, safeFetch, validateUrl } from '../network'
 import { withBrowserPage } from './browser'
@@ -182,7 +182,7 @@ async function crawlPageWithBrowser(
 
 async function screenshotPrecrawledHtml(ctx: CrawlContext, htmlContent: string): Promise<Uint8Array | undefined> {
   const config = getServerConfig(ctx.env)
-  if (!ctx.env.BROWSER || !ctx.browserCrawlingEnabled || !config.crawler.storeScreenshot) {
+  if (!isBrowserConfigured(ctx.env) || !ctx.browserCrawlingEnabled || !config.crawler.storeScreenshot) {
     return undefined
   }
   try {
@@ -206,7 +206,7 @@ async function screenshotPrecrawledHtml(ctx: CrawlContext, htmlContent: string):
   }
 }
 
-/** Fetches a page using Browser Run when bound and enabled, falling back cleanly to HTTP fetch */
+/** Fetches a page using a configured browser provider when enabled, falling back cleanly to HTTP fetch */
 export async function fetchAndParsePage(ctx: CrawlContext, opts: FetchPageOptions): Promise<CrawlPageResult> {
   let page: Omit<CrawlPageResult, 'parsed'>
   if (opts.precrawledHtml !== undefined) {
@@ -217,7 +217,7 @@ export async function fetchAndParsePage(ctx: CrawlContext, opts: FetchPageOption
       statusCode: 200,
       url: ctx.url,
     }
-  } else if (ctx.browserCrawlingEnabled && ctx.env.BROWSER) {
+  } else if (ctx.browserCrawlingEnabled && isBrowserConfigured(ctx.env)) {
     try {
       page = await crawlPageWithBrowser(ctx, opts)
     } catch (error) {
