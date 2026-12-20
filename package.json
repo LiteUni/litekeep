@@ -17,9 +17,6 @@
     "format:check": "oxfmt --check .",
     "knip": "knip",
     "test": "vitest run",
-    "changeset": "changeset",
-    "bump-version": "changeset version",
-    "release": "changeset publish",
     "db:generate": "pnpm --filter @liteuni/litekeep-db run generate",
     "db:migrate": "pnpm --filter @liteuni/litekeep-worker exec wrangler d1 migrations apply litekeep-db --local",
     "db:studio": "pnpm --filter @liteuni/litekeep-db run studio",
@@ -28,8 +25,6 @@
     "prepare": "simple-git-hooks"
   },
   "devDependencies": {
-    "@changesets/changelog-github": "^2.0.1",
-    "@changesets/cli": "^3.2.0",
     "@mzwing/oxc-config": "^0.2.0",
     "@types/node": "^26.6.12",
     "eslint-plugin-slop": "^0.1.3",

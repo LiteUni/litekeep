@@ -8,7 +8,7 @@ This document provides context about the LiteKeep monorepo for AI agents and con
 - **Cloudflare Worker:** Hono v5 HTTP API, Better Auth, static SPA assets (`ASSETS`), Queue consumers, and Cron handlers (`apps/worker`)
 - **Core Services & DB:** Shared business logic (`packages/core`), Drizzle ORM on Cloudflare D1 SQLite with FTS5 (`packages/db`), shared schemas & `LitekeepEnv` types (`packages/shared`)
 - **CLI & MCP:** `clerc` CLI (`apps/cli`), MCP server (`apps/mcp`)
-- **API Contract & Tooling:** OpenAPI spec (`packages/open-api`), typed fetch SDK (`packages/sdk`), devenv, pnpm workspaces, oxfmt, oxlint (`@mzwing/oxc-config`), knip, Vitest 5 with `@cloudflare/vitest-plugin`, Wrangler, tsdown, Changesets
+- **API Contract & Tooling:** OpenAPI spec (`packages/open-api`), typed fetch SDK (`packages/sdk`), devenv, pnpm workspaces, oxfmt, oxlint (`@mzwing/oxc-config`), knip, Vitest 5 with `@cloudflare/vitest-plugin`, Wrangler, tsdown
 
 ## Repository Structure
 
@@ -19,8 +19,8 @@ This document provides context about the LiteKeep monorepo for AI agents and con
 - `netlify`: Netlify Functions v2 adapter (`@liteuni/litekeep-netlify`, `@hono/netlify`, `@netlify/blobs`, `@netlify/functions`), paired with root `netlify.toml`
 - `web`: Solid.js v2 SPA (`@liteuni/litekeep-web`), built with Vite into `dist/`
 - `browser-extension`: Chrome/Firefox MV3 extension (`@liteuni/litekeep-browser-extension`) built with Solid.js v2 and `@crxjs/vite-plugin`
-- `cli`: Publishable `clerc` CLI (`@liteuni/litekeep-cli`)
-- `mcp`: Publishable MCP server (`@liteuni/litekeep-mcp`)
+- `cli`: `clerc` CLI (`@liteuni/litekeep-cli`)
+- `mcp`: MCP server (`@liteuni/litekeep-mcp`)
 
 ### Packages (`packages/`) & Tools (`tools/`)
 

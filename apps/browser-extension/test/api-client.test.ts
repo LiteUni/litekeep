@@ -5,10 +5,14 @@ import { ApiError, createLitekeepClient } from '@/api/client'
 
 describe('litekeep REST client', () => {
   afterEach(() => {
+    vi.useRealTimers()
     vi.restoreAllMocks()
   })
 
   it('sends Bearer auth and custom headers and normalizes bookmark timestamps', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-12-20T00:00:10.000Z'))
+
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
       new Response(
         JSON.stringify({
@@ -58,7 +62,7 @@ describe('litekeep REST client', () => {
     expect(req.headers.get('CF-Access')).toBe('secret')
     expect(saved.createdAt).toBeInstanceOf(Date)
     expect(saved.content.type === 'link' ? saved.content.crawledAt : null).toBeInstanceOf(Date)
-    expect(getBookmarkRefreshInterval(saved)).toBeTypeOf('number')
+    expect(getBookmarkRefreshInterval(saved)).toBe(1000)
   })
 
   it('uploads SingleFile HTML snapshots via multipart form data', async () => {
