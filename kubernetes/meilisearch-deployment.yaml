@@ -17,15 +17,15 @@ spec:
           image: getmeili/meilisearch:v1.55.0
           env:
             - name: MEILI_NO_ANALYTICS
-              value: "true"
+              value: 'true'
           volumeMounts:
             - mountPath: /meili_data
               name: meilisearch
           envFrom:
             - secretRef:
-                name: karakeep-secrets
+                name: litekeep-secrets
             - configMapRef:
-                name: karakeep-configuration
+                name: litekeep-configuration
       volumes:
         - name: meilisearch
           persistentVolumeClaim:

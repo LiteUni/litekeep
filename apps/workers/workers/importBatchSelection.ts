@@ -1,8 +1,7 @@
-import { and, asc, eq, inArray, max, sql } from "drizzle-orm";
-
-import type { DB } from "@karakeep/db";
-import { aliasTable } from "@karakeep/db";
-import { importSessions, importStagingBookmarks } from "@karakeep/db/schema";
+import type { DB } from '@liteuni/litekeep-db'
+import { aliasTable } from '@liteuni/litekeep-db'
+import { importSessions, importStagingBookmarks } from '@liteuni/litekeep-db/schema'
+import { and, asc, eq, inArray, max, sql } from 'drizzle-orm'
 
 /**
  * Picks the ids of the next pending staged bookmarks to import, round-robin
@@ -22,34 +21,26 @@ import { importSessions, importStagingBookmarks } from "@karakeep/db/schema";
  *
  * Returns only ids: the caller claims the rows atomically.
  */
-export async function selectNextImportBatch(
-  db: DB,
-  limit: number,
-): Promise<string[]> {
+export async function selectNextImportBatch(db: DB, limit: number): Promise<string[]> {
   // The oldest `limit` pending items of a session, correlated on the outer
   // session row. Aliased so it doesn't bind to the outer staging table.
-  const oldest = aliasTable(importStagingBookmarks, "oldest");
+  const oldest = aliasTable(importStagingBookmarks, 'oldest')
   const oldestPendingOfSession = db
     .select({ id: oldest.id })
     .from(oldest)
-    .where(
-      and(
-        eq(oldest.importSessionId, importSessions.id),
-        eq(oldest.status, "pending"),
-      ),
-    )
+    .where(and(eq(oldest.importSessionId, importSessions.id), eq(oldest.status, 'pending')))
     .orderBy(oldest.createdAt)
-    .limit(limit);
+    .limit(limit)
 
   // When the user was last served, across all of their sessions. This can't
   // be taken from the candidate rows below: a session drops out of those as
   // soon as it has no pending items left, and the user would then look like
   // they were never served.
-  const userSession = aliasTable(importSessions, "userSession");
+  const userSession = aliasTable(importSessions, 'userSession')
   const userLastServedAt = db
     .select({ at: max(userSession.lastProcessedAt) })
     .from(userSession)
-    .where(eq(userSession.userId, importSessions.userId));
+    .where(eq(userSession.userId, importSessions.userId))
 
   // drizzle has no window function API, so the rank is an sql fragment.
   // Explicit NULLS FIRST ensures never-served users (NULL lastProcessedAt) go
@@ -61,28 +52,19 @@ export async function selectNextImportBatch(
       userRank: sql<number>`ROW_NUMBER() OVER (
         PARTITION BY ${importSessions.userId}
         ORDER BY ${importSessions.lastProcessedAt} ASC NULLS FIRST, ${importStagingBookmarks.createdAt}
-      )`.as("userRank"),
-      userLastServedAt: sql<number | null>`(${userLastServedAt})`.as(
-        "userLastServedAt",
-      ),
+      )`.as('userRank'),
+      userLastServedAt: sql<number | null>`(${userLastServedAt})`.as('userLastServedAt'),
     })
     .from(importSessions)
-    .innerJoin(
-      importStagingBookmarks,
-      inArray(importStagingBookmarks.id, oldestPendingOfSession),
-    )
-    .where(inArray(importSessions.status, ["pending", "running"]))
-    .as("ranked");
+    .innerJoin(importStagingBookmarks, inArray(importStagingBookmarks.id, oldestPendingOfSession))
+    .where(inArray(importSessions.status, ['pending', 'running']))
+    .as('ranked')
 
   const rows = await db
     .select({ id: ranked.id })
     .from(ranked)
-    .orderBy(
-      asc(ranked.userRank),
-      sql`${ranked.userLastServedAt} ASC NULLS FIRST`,
-      asc(ranked.createdAt),
-    )
-    .limit(limit);
+    .orderBy(asc(ranked.userRank), sql`${ranked.userLastServedAt} ASC NULLS FIRST`, asc(ranked.createdAt))
+    .limit(limit)
 
-  return rows.map((r) => r.id);
+  return rows.map(r => r.id)
 }

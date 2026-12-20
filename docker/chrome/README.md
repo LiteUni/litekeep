@@ -1,6 +1,6 @@
-# Karakeep Chrome
+# LiteKeep Chrome
 
-This directory defines Karakeep's headless Chrome image: Google Chrome stable
+This directory defines LiteKeep's headless Chrome image: Google Chrome stable
 (Debian's Chromium on arm64, which Google doesn't ship Linux builds for)
 running in Chrome's new headless mode, with the DevTools endpoint exposed on
 port 9222.
@@ -15,13 +15,13 @@ to a lesser extent, was the Chromium build.
 Chrome runs as `nobody` with `no_new_privs` set, and the image has no setuid or
 setgid binaries. Chrome's own sandbox (which isolates every renderer) is off by
 default because it needs unprivileged user namespaces, which Docker's default
-seccomp profile blocks. To turn it on, set `KARAKEEP_CHROME_SANDBOX=true` and
+seccomp profile blocks. To turn it on, set `LITEKEEP_CHROME_SANDBOX=true` and
 run the container where user namespaces are allowed, e.g. on Docker:
 
 ```yaml
 chrome:
   environment:
-    KARAKEEP_CHROME_SANDBOX: "true"
+    LITEKEEP_CHROME_SANDBOX: 'true'
   security_opt:
     - seccomp=unconfined
 ```
@@ -34,11 +34,11 @@ If the sandbox can't start, Chrome exits instead of running without it.
 
 ## Testing locally
 
-Run Karakeep's e2e suite, which builds this image through its Compose file and
+Run LiteKeep's e2e suite, which builds this image through its Compose file and
 exercises it through the real crawler:
 
 ```sh
-pnpm --filter @karakeep/e2e_tests test
+pnpm --filter @liteuni/litekeep-e2e-tests test
 ```
 
 The crawler tests cover Playwright compatibility, context creation, local-page

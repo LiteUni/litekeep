@@ -1,14 +1,12 @@
 export function getHostname(url: string): string {
   try {
-    return new URL(url).hostname;
+    return new URL(url).hostname
   } catch {
-    return "";
+    return ''
   }
 }
 
 /** Whether `url` is a site's bare root: `/`, with no query or fragment. */
 export function isBareRootUrl(url: URL): boolean {
-  return (
-    (url.pathname === "/" || url.pathname === "") && !url.search && !url.hash
-  );
+  return (url.pathname === '/' || url.pathname === '') && !url.search && !url.hash
 }

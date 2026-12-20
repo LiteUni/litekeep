@@ -1,133 +1,157 @@
-import { getGlobalOptions } from "@/lib/globals";
-import {
-  printError,
-  printErrorMessageWithReason,
-  printObject,
-} from "@/lib/output";
-import { getAPIClient } from "@/lib/trpc";
-import { Command } from "@commander-js/extra-typings";
-import chalk from "chalk";
+import type { CliRuntimeDeps } from './context.ts'
+import chalk from 'chalk'
+import { command, Types } from 'clerc'
+import { ensureOk, paginateCursor, requireData } from '../client/client.ts'
+import { printObject, printStatusMessage } from '../display/output.ts'
+import { failWithError, resolveRuntimeConnection } from './context.ts'
 
-export const highlightsCmd = new Command()
-  .name("highlights")
-  .description("manipulating highlights");
-
-function printHighlightCard(h: {
-  id: string;
-  bookmarkId: string;
-  text: string | null;
-  note: string | null;
-  color: string;
-  createdAt: Date;
-}) {
-  console.log(chalk.bold(h.text ?? "(no text)"));
-  console.log(chalk.dim(`  Id:       ${h.id}`));
-  console.log(chalk.dim(`  Bookmark: ${h.bookmarkId}`));
-  console.log(chalk.dim(`  Color:    ${h.color}`));
-  console.log(chalk.dim(`  Created:  ${h.createdAt.toISOString()}`));
-  if (h.note) console.log(`  Note:     ${h.note}`);
-  console.log();
+interface HighlightCard {
+  id: string
+  bookmarkId: string
+  text: string | null
+  note: string | null
+  color: string
+  createdAt: string
 }
 
-highlightsCmd
-  .command("list")
-  .description("list all highlights")
-  .option("--bookmark <id>", "list highlights for a specific bookmark")
-  .option(
-    "--limit <limit>",
-    "number of highlights per page",
-    (v: string) => parseInt(v, 10),
-    20,
-  )
-  .option("--all", "fetch all highlights (paginate through all pages)", false)
-  .option("--cursor <cursor>", "cursor from a previous request for pagination")
-  .action(async (opts) => {
-    const api = getAPIClient();
+function formatHighlightCard(highlight: HighlightCard): string {
+  const lines = [
+    chalk.bold(highlight.text ?? '(no text)'),
+    chalk.dim(`  Id:       ${highlight.id}`),
+    chalk.dim(`  Bookmark: ${highlight.bookmarkId}`),
+    chalk.dim(`  Color:    ${highlight.color}`),
+    chalk.dim(`  Created:  ${new Date(highlight.createdAt).toISOString()}`),
+  ]
+  if (highlight.note !== null && highlight.note.length > 0) {
+    lines.push(`  Note:     ${highlight.note}`)
+  }
+  lines.push('')
+  return lines.join('\n')
+}
 
-    try {
-      if (opts.bookmark) {
-        const resp = await api.highlights.getForBookmark.query({
-          bookmarkId: opts.bookmark,
-        });
-        if (getGlobalOptions().json) {
-          printObject(resp.highlights);
-        } else {
-          resp.highlights.forEach(printHighlightCard);
+export function createHighlightsCommand(deps: CliRuntimeDeps = {}) {
+  const listCmd = command('list', {
+    description: 'List all highlights',
+    flags: {
+      bookmark: {
+        type: Types.String(),
+        description: 'List highlights for a specific bookmark',
+      },
+      limit: {
+        type: Types.Integer({ min: 1 }),
+        default: 20,
+        description: 'Number of highlights per page',
+      },
+      all: {
+        type: Boolean,
+        default: false,
+        description: 'Fetch all highlights across all pages',
+      },
+      cursor: {
+        type: Types.String(),
+        description: 'Cursor from a previous request for pagination',
+      },
+    },
+    run: async ctx => {
+      try {
+        const { conn, json } = resolveRuntimeConnection(ctx, deps)
+
+        if (ctx.flags.bookmark !== undefined) {
+          const resp = requireData(
+            await conn.api.GET('/bookmarks/{bookmarkId}/highlights', {
+              params: { path: { bookmarkId: ctx.flags.bookmark } },
+            }),
+          )
+          if (json) {
+            printObject(ctx.terminal, resp.highlights, true)
+          } else {
+            for (const highlight of resp.highlights) {
+              ctx.terminal.stdout(formatHighlightCard(highlight))
+            }
+          }
+          return
         }
-      } else {
-        const request = {
-          limit: opts.limit,
-          cursor: opts.cursor
-            ? JSON.parse(
-                Buffer.from(opts.cursor, "base64").toString(),
-                (k, v) => (k === "createdAt" ? new Date(v) : v),
-              )
-            : undefined,
-        };
 
-        let resp = await api.highlights.getAll.query(request);
-        let results = resp.highlights;
+        const pageResult = await paginateCursor({
+          initialCursor: ctx.flags.cursor,
+          all: ctx.flags.all,
+          fetchPage: async cursor => {
+            const resp = requireData(
+              await conn.api.GET('/highlights', {
+                params: {
+                  query: {
+                    limit: ctx.flags.limit,
+                    cursor,
+                  },
+                },
+              }),
+            )
+            return { items: resp.highlights, nextCursor: resp.nextCursor }
+          },
+        })
 
-        if (opts.all) {
-          while (resp.nextCursor) {
-            resp = await api.highlights.getAll.query({
-              ...request,
-              cursor: resp.nextCursor,
-            });
-            results = [...results, ...resp.highlights];
+        if (json) {
+          printObject(ctx.terminal, { highlights: pageResult.items, nextCursor: pageResult.nextCursor }, true, {
+            maxArrayLength: null,
+          })
+        } else {
+          for (const highlight of pageResult.items) {
+            ctx.terminal.stdout(formatHighlightCard(highlight))
+          }
+          if (pageResult.nextCursor !== undefined) {
+            ctx.terminal.stdout(`Next cursor: ${chalk.dim(pageResult.nextCursor)}`)
           }
         }
+      } catch (error) {
+        failWithError(ctx, 'Failed to list highlights', error)
+      }
+    },
+  })
 
-        const nextCursor =
-          !opts.all && resp.nextCursor
-            ? Buffer.from(JSON.stringify(resp.nextCursor)).toString("base64")
-            : undefined;
-
-        if (getGlobalOptions().json) {
-          printObject({ highlights: results, nextCursor });
+  const getCmd = command('get <id>', {
+    description: 'Get a highlight by id',
+    run: async ctx => {
+      try {
+        const { conn, json } = resolveRuntimeConnection(ctx, deps)
+        const highlight = requireData(
+          await conn.api.GET('/highlights/{highlightId}', {
+            params: { path: { highlightId: ctx.args.id } },
+          }),
+        )
+        if (json) {
+          printObject(ctx.terminal, highlight, true)
         } else {
-          results.forEach(printHighlightCard);
-          if (nextCursor) {
-            console.log(`Next cursor: ${chalk.dim(nextCursor)}`);
-          }
+          ctx.terminal.stdout(formatHighlightCard(highlight))
         }
+      } catch (error) {
+        failWithError(ctx, `Failed to get highlight with id "${ctx.args.id}"`, error)
       }
-    } catch (error) {
-      printErrorMessageWithReason("Failed to list highlights", error as object);
-    }
-  });
+    },
+  })
 
-highlightsCmd
-  .command("get")
-  .description("get a highlight by id")
-  .argument("<id>", "the id of the highlight")
-  .action(async (id) => {
-    const api = getAPIClient();
-
-    try {
-      const highlight = await api.highlights.get.query({ highlightId: id });
-      if (getGlobalOptions().json) {
-        printObject(highlight);
-      } else {
-        printHighlightCard(highlight);
+  const deleteCmd = command('delete <id>', {
+    description: 'Delete a highlight',
+    run: async ctx => {
+      try {
+        const { conn, json } = resolveRuntimeConnection(ctx, deps)
+        ensureOk(
+          await conn.api.DELETE('/highlights/{highlightId}', {
+            params: { path: { highlightId: ctx.args.id } },
+          }),
+        )
+        if (json) {
+          printObject(ctx.terminal, { id: ctx.args.id, deleted: true }, true)
+        } else {
+          printStatusMessage(ctx.terminal, true, `Successfully deleted highlight "${ctx.args.id}"`)
+        }
+      } catch (error) {
+        failWithError(ctx, `Failed to delete highlight with id "${ctx.args.id}"`, error)
       }
-    } catch (error) {
-      printErrorMessageWithReason(
-        `Failed to get highlight with id "${id}"`,
-        error as object,
-      );
-    }
-  });
+    },
+  })
 
-highlightsCmd
-  .command("delete")
-  .description("delete a highlight")
-  .argument("<id>", "the id of the highlight")
-  .action(async (id) => {
-    const api = getAPIClient();
-
-    await api.highlights.delete
-      .mutate({ highlightId: id })
-      .then(() => console.log(`Successfully deleted highlight "${id}"`))
-      .catch(printError(`Failed to delete highlight with id "${id}"`));
-  });
+  return command('highlights', {
+    description: 'Manipulating highlights',
+    commands: [listCmd, getCmd, deleteCmd],
+  })
+}

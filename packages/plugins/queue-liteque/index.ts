@@ -1,10 +1,9 @@
 // Auto-register the Liteque queue provider when this package is imported
-import { PluginManager, PluginType } from "@karakeep/shared/plugins";
-
-import { LitequeQueueProvider } from "./src";
+import { PluginManager, PluginType } from '@liteuni/litekeep-shared/plugins'
+import { LitequeQueueProvider } from './src'
 
 PluginManager.register({
   type: PluginType.Queue,
-  name: "Liteque",
+  name: 'Liteque',
   provider: new LitequeQueueProvider(),
-});
+})

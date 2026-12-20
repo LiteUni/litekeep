@@ -1,7 +1,6 @@
-import { describe, inject } from "vitest";
+import { describe, inject } from 'vitest'
+import { crawlerTests } from './crawlerTests'
 
-import { crawlerTests } from "./crawlerTests";
-
-describe("Crawler Tests (remote)", () => {
-  crawlerTests(inject("karakeepRemotePort"));
-});
+describe('crawler Tests (remote)', () => {
+  crawlerTests(inject('litekeepRemotePort'))
+})

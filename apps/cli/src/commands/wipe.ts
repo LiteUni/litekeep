@@ -1,409 +1,298 @@
-import { stdin as input, stdout as output } from "node:process";
-import readline from "node:readline/promises";
-import { getGlobalOptions } from "@/lib/globals";
-import { printErrorMessageWithReason, printStatusMessage } from "@/lib/output";
-import { getAPIClient } from "@/lib/trpc";
-import { Command } from "@commander-js/extra-typings";
-import chalk from "chalk";
+import type { CliConnection } from '../client/client.ts'
+import type { CliTerminal } from '../display/output.ts'
+import type { CliRuntimeDeps } from './context.ts'
+import { MAX_NUM_BOOKMARKS_PER_PAGE } from '@liteuni/litekeep-shared/schemas/bookmarks'
+import chalk from 'chalk'
+import { command, Types } from 'clerc'
+import { ensureOk, requireData } from '../client/client.ts'
+import { createProgressReporter, printErrorMessageWithReason, printStatusMessage } from '../display/output.ts'
+import { confirmPrompt, failWithError, resolveRuntimeConnection } from './context.ts'
 
-import { MAX_NUM_BOOKMARKS_PER_PAGE } from "@karakeep/shared/types/bookmarks";
-import { ZCursor } from "@karakeep/shared/types/pagination";
-
-const OK = chalk.green("✓");
-const FAIL = chalk.red("✗");
-const DOTS = chalk.gray("…");
-
-function line(msg: string) {
-  console.log(msg);
-}
-
-function stepStart(title: string) {
-  console.log(`${chalk.cyan(title)} ${DOTS}`);
-}
-
-function stepEndSuccess(extra?: string) {
-  process.stdout.write(`${OK}${extra ? " " + chalk.gray(extra) : ""}\n`);
-}
-
-function stepEndFail(extra?: string) {
-  process.stdout.write(`${FAIL}${extra ? " " + chalk.gray(extra) : ""}\n`);
-}
-
-function progressUpdate(
-  prefix: string,
-  current: number,
-  total?: number,
-  suffix?: string,
-) {
-  const totalPart = total != null ? `/${total}` : "";
-  const text = `${chalk.gray(prefix)} ${current}${totalPart}${suffix ? " " + chalk.gray(suffix) : ""}`;
-  if (process.stdout.isTTY) {
+async function deleteCollection<T extends { id: string }>(opts: {
+  items: T[]
+  label: string
+  terminal: CliTerminal
+  remove: (id: string) => Promise<void>
+  onProgress: (deleted: number, total: number) => void
+}): Promise<number> {
+  let deleted = 0
+  for (const item of opts.items) {
     try {
-      process.stdout.clearLine(0);
-      process.stdout.cursorTo(0);
-      process.stdout.write(text);
-      return;
-    } catch {
-      // ignore failures
-    }
-  }
-  console.log(text);
-}
-
-function progressDone() {
-  process.stdout.write("\n");
-}
-
-export const wipeCmd = new Command()
-  .name("wipe")
-  .description("wipe all data for the current user from the server")
-  .option("-y, --yes", "skip confirmation prompt")
-  .option("--exclude-lists", "exclude lists from deletion")
-  .option("--exclude-ai-prompts", "exclude AI prompts from deletion")
-  .option("--exclude-rules", "exclude rules from deletion")
-  .option("--exclude-feeds", "exclude RSS feeds from deletion")
-  .option("--exclude-webhooks", "exclude webhooks from deletion")
-  .option("--exclude-bookmarks", "exclude bookmarks from deletion")
-  .option("--exclude-tags", "exclude tags cleanup from deletion")
-  .option("--exclude-user-settings", "exclude user settings (no-op)")
-  .option(
-    "--batch-size <n>",
-    `number of bookmarks per page (max ${MAX_NUM_BOOKMARKS_PER_PAGE})`,
-    (v) => Math.min(Number(v || 50), MAX_NUM_BOOKMARKS_PER_PAGE),
-    50,
-  )
-  .action(async (opts) => {
-    const globals = getGlobalOptions();
-    const api = getAPIClient();
-
-    if (!opts.yes) {
-      const rl = readline.createInterface({ input, output });
-      const answer = (
-        await rl.question(
-          `This will permanently delete ALL your data on "${globals.serverAddr}". Proceed? (yes/no): `,
-        )
-      )
-        .trim()
-        .toLowerCase();
-      rl.close();
-      if (answer !== "y" && answer !== "yes") {
-        printStatusMessage(false, "Wipe aborted by user");
-        return;
-      }
-    }
-
-    try {
-      line("");
-      line(`${chalk.bold("Karakeep Wipe")}`);
-      line(`${chalk.gray("Server:")} ${globals.serverAddr}`);
-      line("");
-
-      // Pre-fetch stats for user feedback
-      let totalBookmarks: number | undefined = undefined;
-      try {
-        const stats = await api.users.stats.query();
-        totalBookmarks = stats.numBookmarks;
-      } catch {
-        // ignore stats errors; progress will show without total
-      }
-
-      // 1) Rules
-      if (!opts.excludeRules) {
-        stepStart("Deleting rule engine rules");
-        const rulesStart = Date.now();
-        const rulesDeleted = await wipeRules(api, (deleted, total) => {
-          progressUpdate("Rules", deleted, total);
-        });
-        progressDone();
-        stepEndSuccess(
-          `${rulesDeleted} deleted in ${Math.round((Date.now() - rulesStart) / 1000)}s`,
-        );
-      }
-
-      // 2) Feeds
-      if (!opts.excludeFeeds) {
-        stepStart("Deleting feeds");
-        const feedsStart = Date.now();
-        const feedsDeleted = await wipeFeeds(api, (deleted, total) => {
-          progressUpdate("Feeds", deleted, total);
-        });
-        progressDone();
-        stepEndSuccess(
-          `${feedsDeleted} deleted in ${Math.round((Date.now() - feedsStart) / 1000)}s`,
-        );
-      }
-
-      // 3) Webhooks
-      if (!opts.excludeWebhooks) {
-        stepStart("Deleting webhooks");
-        const webhooksStart = Date.now();
-        const webhooksDeleted = await wipeWebhooks(api, (deleted, total) => {
-          progressUpdate("Webhooks", deleted, total);
-        });
-        progressDone();
-        stepEndSuccess(
-          `${webhooksDeleted} deleted in ${Math.round((Date.now() - webhooksStart) / 1000)}s`,
-        );
-      }
-
-      // 4) Prompts
-      if (!opts.excludeAiPrompts) {
-        stepStart("Deleting AI prompts");
-        const promptsStart = Date.now();
-        const promptsDeleted = await wipePrompts(api, (deleted, total) => {
-          progressUpdate("Prompts", deleted, total);
-        });
-        progressDone();
-        stepEndSuccess(
-          `${promptsDeleted} deleted in ${Math.round((Date.now() - promptsStart) / 1000)}s`,
-        );
-      }
-
-      // 5) Bookmarks
-      if (!opts.excludeBookmarks) {
-        stepStart("Deleting bookmarks");
-        const bmStart = Date.now();
-        const bookmarksDeleted = await wipeBookmarks(api, {
-          pageSize: Number(opts.batchSize) || 50,
-          total: totalBookmarks,
-          onProgress: (deleted, total) => {
-            progressUpdate("Bookmarks", deleted, total);
-          },
-        });
-        progressDone();
-        stepEndSuccess(
-          `${bookmarksDeleted} deleted in ${Math.round((Date.now() - bmStart) / 1000)}s`,
-        );
-      }
-
-      // 6) Lists
-      if (!opts.excludeLists) {
-        stepStart("Deleting lists");
-        const listsStart = Date.now();
-        const listsDeleted = await wipeLists(api, (deleted, total) => {
-          progressUpdate("Lists", deleted, total);
-        });
-        progressDone();
-        stepEndSuccess(
-          `${listsDeleted} deleted in ${Math.round((Date.now() - listsStart) / 1000)}s`,
-        );
-      }
-
-      // 7) Tags (unused)
-      if (!opts.excludeTags) {
-        stepStart("Deleting unused tags");
-        const tagsStart = Date.now();
-        const deletedTags = await wipeTags(api);
-        stepEndSuccess(
-          `${deletedTags} deleted in ${Math.round((Date.now() - tagsStart) / 1000)}s`,
-        );
-      }
-
-      printStatusMessage(true, "Wipe completed successfully");
+      await opts.remove(item.id)
+      deleted += 1
+      opts.onProgress(deleted, opts.items.length)
     } catch (error) {
-      stepEndFail();
-      printErrorMessageWithReason("Wipe failed", error as object);
+      printErrorMessageWithReason(opts.terminal, `Failed deleting ${opts.label} "${item.id}"`, error)
     }
-  });
-
-async function wipeRules(
-  api: ReturnType<typeof getAPIClient>,
-  onProgress?: (deleted: number, total: number) => void,
-) {
-  try {
-    const { rules } = await api.rules.list.query();
-    let deleted = 0;
-    for (const r of rules) {
-      try {
-        await api.rules.delete.mutate({ id: r.id });
-        deleted++;
-        onProgress?.(deleted, rules.length);
-      } catch (e) {
-        printErrorMessageWithReason(
-          `Failed deleting rule "${r.id}"`,
-          e as object,
-        );
-      }
-    }
-    return deleted;
-  } catch (error) {
-    printErrorMessageWithReason("Failed deleting rules", error as object);
-    throw error;
   }
-}
-
-async function wipeFeeds(
-  api: ReturnType<typeof getAPIClient>,
-  onProgress?: (deleted: number, total: number) => void,
-) {
-  try {
-    const { feeds } = await api.feeds.list.query();
-    let deleted = 0;
-    for (const f of feeds) {
-      try {
-        await api.feeds.delete.mutate({ feedId: f.id });
-        deleted++;
-        onProgress?.(deleted, feeds.length);
-      } catch (e) {
-        printErrorMessageWithReason(
-          `Failed deleting feed "${f.id}"`,
-          e as object,
-        );
-      }
-    }
-    return deleted;
-  } catch (error) {
-    printErrorMessageWithReason("Failed deleting feeds", error as object);
-    throw error;
-  }
-}
-
-async function wipeWebhooks(
-  api: ReturnType<typeof getAPIClient>,
-  onProgress?: (deleted: number, total: number) => void,
-) {
-  try {
-    const { webhooks } = await api.webhooks.list.query();
-    let deleted = 0;
-    for (const w of webhooks) {
-      try {
-        await api.webhooks.delete.mutate({ webhookId: w.id });
-        deleted++;
-        onProgress?.(deleted, webhooks.length);
-      } catch (e) {
-        printErrorMessageWithReason(
-          `Failed deleting webhook "${w.id}"`,
-          e as object,
-        );
-      }
-    }
-    return deleted;
-  } catch (error) {
-    printErrorMessageWithReason("Failed deleting webhooks", error as object);
-    throw error;
-  }
-}
-
-async function wipePrompts(
-  api: ReturnType<typeof getAPIClient>,
-  onProgress?: (deleted: number, total: number) => void,
-) {
-  try {
-    const prompts = await api.prompts.list.query();
-    let deleted = 0;
-    for (const p of prompts) {
-      try {
-        await api.prompts.delete.mutate({ promptId: p.id });
-        deleted++;
-        onProgress?.(deleted, prompts.length);
-      } catch (e) {
-        printErrorMessageWithReason(
-          `Failed deleting prompt "${p.id}"`,
-          e as object,
-        );
-      }
-    }
-    return deleted;
-  } catch (error) {
-    printErrorMessageWithReason("Failed deleting AI prompts", error as object);
-    throw error;
-  }
+  return deleted
 }
 
 async function wipeBookmarks(
-  api: ReturnType<typeof getAPIClient>,
-  opts: {
-    pageSize: number;
-    total?: number;
-    onProgress?: (deleted: number, total?: number) => void;
-  },
-) {
-  try {
-    let cursor: ZCursor | null | undefined = undefined;
-    let deleted = 0;
-    while (true) {
-      const resp = await api.bookmarks.getBookmarks.query({
-        limit: opts.pageSize,
-        cursor,
-        useCursorV2: true,
-        includeContent: false,
-      });
-      for (const b of resp.bookmarks) {
-        try {
-          await api.bookmarks.deleteBookmark.mutate({ bookmarkId: b.id });
-          deleted++;
-          opts.onProgress?.(deleted, opts.total);
-        } catch (e) {
-          printErrorMessageWithReason(
-            `Failed deleting bookmark "${b.id}"`,
-            e as object,
-          );
-        }
-      }
-      cursor = resp.nextCursor;
-      if (!cursor) break;
-      opts.onProgress?.(deleted, opts.total);
-    }
-    return deleted;
-  } catch (error) {
-    printErrorMessageWithReason("Failed deleting bookmarks", error as object);
-    throw error;
-  }
-}
+  conn: CliConnection,
+  terminal: CliTerminal,
+  pageSize: number,
+  total: number | undefined,
+  onProgress: (deleted: number, total?: number) => void,
+): Promise<number> {
+  let cursor: string | undefined
+  let deleted = 0
 
-async function wipeLists(
-  api: ReturnType<typeof getAPIClient>,
-  onProgress?: (deleted: number, total: number) => void,
-) {
-  try {
-    const { lists } = await api.lists.list.query();
-    // Delete child lists first (deepest first)
-    const depthCache = new Map<string, number>();
-    const byId = new Map(lists.map((l) => [l.id, l]));
-    const getDepth = (id: string): number => {
-      const cached = depthCache.get(id);
-      if (cached != null) return cached;
-      let d = 0;
-      let cur = byId.get(id);
-      const visited = new Set<string>();
-      while (cur?.parentId) {
-        if (visited.has(cur.parentId)) break; // cycle guard
-        visited.add(cur.parentId);
-        d++;
-        cur = byId.get(cur.parentId);
-      }
-      depthCache.set(id, d);
-      return d;
-    };
-    const ordered = lists
-      .slice()
-      .sort((a, b) => getDepth(b.id) - getDepth(a.id));
-    let deleted = 0;
-    for (const l of ordered) {
+  while (true) {
+    const resp = requireData(
+      await conn.api.GET('/bookmarks', {
+        params: { query: { limit: pageSize, cursor, includeContent: false } },
+      }),
+    )
+
+    for (const bookmark of resp.bookmarks) {
       try {
-        await api.lists.delete.mutate({ listId: l.id });
-        deleted++;
-        onProgress?.(deleted, lists.length);
-      } catch (e) {
-        printErrorMessageWithReason(
-          `Failed deleting list "${l.id}"`,
-          e as object,
-        );
+        ensureOk(
+          await conn.api.DELETE('/bookmarks/{bookmarkId}', {
+            params: { path: { bookmarkId: bookmark.id } },
+          }),
+        )
+        deleted += 1
+        onProgress(deleted, total)
+      } catch (error) {
+        printErrorMessageWithReason(terminal, `Failed deleting bookmark "${bookmark.id}"`, error)
       }
     }
-    return deleted;
-  } catch (error) {
-    printErrorMessageWithReason("Failed deleting lists", error as object);
-    throw error;
+
+    if (resp.nextCursor === null) {
+      break
+    }
+    cursor = resp.nextCursor
+    onProgress(deleted, total)
   }
+
+  return deleted
 }
 
-async function wipeTags(api: ReturnType<typeof getAPIClient>) {
-  try {
-    const res = await api.tags.deleteUnused.mutate();
-    return res.deletedTags;
-  } catch (error) {
-    printErrorMessageWithReason("Failed deleting tags", error as object);
-    throw error;
+function sortListsDeepestFirst<T extends { id: string; parentId?: string | null }>(lists: T[]): T[] {
+  const depthCache = new Map<string, number>()
+  const byId = new Map(lists.map(l => [l.id, l]))
+
+  const getDepth = (id: string): number => {
+    const cached = depthCache.get(id)
+    if (cached !== undefined) {
+      return cached
+    }
+
+    let depth = 0
+    let current = byId.get(id)
+    const visited = new Set<string>()
+    while (current?.parentId !== null && current?.parentId !== undefined) {
+      if (visited.has(current.parentId)) {
+        break
+      }
+      visited.add(current.parentId)
+      depth += 1
+      current = byId.get(current.parentId)
+    }
+    depthCache.set(id, depth)
+    return depth
   }
+
+  return lists.toSorted((a, b) => getDepth(b.id) - getDepth(a.id))
+}
+
+export function createWipeCommand(deps: CliRuntimeDeps = {}) {
+  return command('wipe', {
+    description: 'Permanently delete all user data on the server',
+    flags: {
+      yes: {
+        short: 'y',
+        type: Boolean,
+        default: false,
+        description: 'Skip confirmation prompt',
+      },
+      excludeLists: {
+        type: Boolean,
+        default: false,
+        description: 'Exclude lists from deletion',
+      },
+      excludeAiPrompts: {
+        type: Boolean,
+        default: false,
+        description: 'Exclude AI prompts from deletion',
+      },
+      excludeRules: {
+        type: Boolean,
+        default: false,
+        description: 'Exclude rules from deletion',
+      },
+      excludeFeeds: {
+        type: Boolean,
+        default: false,
+        description: 'Exclude RSS feeds from deletion',
+      },
+      excludeWebhooks: {
+        type: Boolean,
+        default: false,
+        description: 'Exclude webhooks from deletion',
+      },
+      excludeBookmarks: {
+        type: Boolean,
+        default: false,
+        description: 'Exclude bookmarks from deletion',
+      },
+      excludeTags: {
+        type: Boolean,
+        default: false,
+        description: 'Exclude unused tags cleanup from deletion',
+      },
+      excludeUserSettings: {
+        type: Boolean,
+        default: false,
+        description: 'Exclude user settings (no-op)',
+      },
+      batchSize: {
+        type: Types.Integer({ min: 1, max: MAX_NUM_BOOKMARKS_PER_PAGE }),
+        default: 50,
+        description: `Number of bookmarks per page (max ${MAX_NUM_BOOKMARKS_PER_PAGE})`,
+      },
+    },
+    run: async ctx => {
+      const progress = createProgressReporter(ctx.terminal)
+
+      try {
+        const { conn } = resolveRuntimeConnection(ctx, deps)
+
+        if (!ctx.flags.yes) {
+          const accepted = await confirmPrompt(
+            `WARNING: This will permanently delete selected data in your account at "${conn.serverAddr}". Proceed? (yes/no): `,
+            ctx.terminal,
+            deps,
+            'Wipe aborted by user',
+          )
+          if (!accepted) {
+            return
+          }
+        }
+
+        ctx.terminal.stdout('')
+        ctx.terminal.stdout(chalk.bold('LiteKeep Wipe'))
+        ctx.terminal.stdout(`${chalk.gray('Target:')} ${conn.serverAddr}`)
+        ctx.terminal.stdout('')
+
+        let totalBookmarks: number | undefined
+        try {
+          const stats = requireData(await conn.api.GET('/users/me/stats'))
+          totalBookmarks = stats.numBookmarks
+        } catch {
+          // Proceed without progress total if stats cannot be fetched
+        }
+
+        const runStep = async (title: string, action: () => Promise<string>) => {
+          progress.start(title)
+          const startedAt = Date.now()
+          const summary = await action()
+          progress.done()
+          progress.endSuccess(`${summary} in ${Math.round((Date.now() - startedAt) / 1000)}s`)
+        }
+
+        if (!ctx.flags.excludeRules) {
+          await runStep('Deleting rule engine rules', async () => {
+            const { rules } = requireData(await conn.api.GET('/rules'))
+            const count = await deleteCollection({
+              items: rules,
+              label: 'rule',
+              terminal: ctx.terminal,
+              remove: async ruleId => {
+                ensureOk(await conn.api.DELETE('/rules/{ruleId}', { params: { path: { ruleId } } }))
+              },
+              onProgress: (d, t) => progress.update('Rules', d, t),
+            })
+            return `${count} deleted`
+          })
+        }
+
+        if (!ctx.flags.excludeFeeds) {
+          await runStep('Deleting feeds', async () => {
+            const { feeds } = requireData(await conn.api.GET('/feeds'))
+            const count = await deleteCollection({
+              items: feeds,
+              label: 'feed',
+              terminal: ctx.terminal,
+              remove: async feedId => {
+                ensureOk(await conn.api.DELETE('/feeds/{feedId}', { params: { path: { feedId } } }))
+              },
+              onProgress: (d, t) => progress.update('Feeds', d, t),
+            })
+            return `${count} deleted`
+          })
+        }
+
+        if (!ctx.flags.excludeWebhooks) {
+          await runStep('Deleting webhooks', async () => {
+            const { webhooks } = requireData(await conn.api.GET('/webhooks'))
+            const count = await deleteCollection({
+              items: webhooks,
+              label: 'webhook',
+              terminal: ctx.terminal,
+              remove: async webhookId => {
+                ensureOk(await conn.api.DELETE('/webhooks/{webhookId}', { params: { path: { webhookId } } }))
+              },
+              onProgress: (d, t) => progress.update('Webhooks', d, t),
+            })
+            return `${count} deleted`
+          })
+        }
+
+        if (!ctx.flags.excludeAiPrompts) {
+          await runStep('Deleting AI prompts', async () => {
+            const { prompts } = requireData(await conn.api.GET('/prompts'))
+            const count = await deleteCollection({
+              items: prompts,
+              label: 'prompt',
+              terminal: ctx.terminal,
+              remove: async promptId => {
+                ensureOk(await conn.api.DELETE('/prompts/{promptId}', { params: { path: { promptId } } }))
+              },
+              onProgress: (d, t) => progress.update('Prompts', d, t),
+            })
+            return `${count} deleted`
+          })
+        }
+
+        if (!ctx.flags.excludeBookmarks) {
+          await runStep('Deleting bookmarks', async () => {
+            const count = await wipeBookmarks(conn, ctx.terminal, ctx.flags.batchSize, totalBookmarks, (d, t) =>
+              progress.update('Bookmarks', d, t),
+            )
+            return `${count} deleted`
+          })
+        }
+
+        if (!ctx.flags.excludeLists) {
+          await runStep('Deleting lists', async () => {
+            const { lists } = requireData(await conn.api.GET('/lists'))
+            const count = await deleteCollection({
+              items: sortListsDeepestFirst(lists),
+              label: 'list',
+              terminal: ctx.terminal,
+              remove: async listId => {
+                ensureOk(await conn.api.DELETE('/lists/{listId}', { params: { path: { listId } } }))
+              },
+              onProgress: (d, t) => progress.update('Lists', d, t),
+            })
+            return `${count} deleted`
+          })
+        }
+
+        if (!ctx.flags.excludeTags) {
+          await runStep('Deleting unused tags', async () => {
+            const { deletedTags } = requireData(await conn.api.DELETE('/tags/unused'))
+            return `${deletedTags} deleted`
+          })
+        }
+
+        printStatusMessage(ctx.terminal, true, 'Wipe completed successfully')
+      } catch (error) {
+        progress.endFail()
+        failWithError(ctx, 'Wipe failed', error)
+      }
+    },
+  })
 }

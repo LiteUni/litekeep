@@ -1,27 +1,46 @@
-import * as React from "react";
-import * as SwitchPrimitives from "@radix-ui/react-switch";
+import type { ComponentProps } from '@solidjs/web'
+import { omit } from 'solid-js'
+import { cn } from '../../lib/cn'
 
-import { cn } from "../../utils/css";
+export interface SwitchProps extends Omit<ComponentProps<'button'>, 'onChange'> {
+  checked: boolean
+  onCheckedChange: (checked: boolean) => void
+}
 
-const Switch = React.forwardRef<
-  React.ElementRef<typeof SwitchPrimitives.Root>,
-  React.ComponentPropsWithoutRef<typeof SwitchPrimitives.Root>
->(({ className, ...props }, ref) => (
-  <SwitchPrimitives.Root
-    className={cn(
-      "peer inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 data-[state=checked]:bg-primary data-[state=unchecked]:bg-input dark:data-[state=unchecked]:bg-input/80",
-      className,
-    )}
-    {...props}
-    ref={ref}
-  >
-    <SwitchPrimitives.Thumb
-      className={cn(
-        "pointer-events-none block h-5 w-5 rounded-full bg-background shadow-lg ring-0 transition-transform data-[state=checked]:translate-x-5 data-[state=unchecked]:translate-x-0 dark:data-[state=checked]:bg-primary-foreground dark:data-[state=unchecked]:bg-muted-foreground",
+/**
+ * Accessible toggle switch
+ */
+export function Switch(props: SwitchProps) {
+  const rest = omit(props, 'checked', 'onCheckedChange', 'class', 'disabled')
+
+  return (
+    <button
+      {...rest}
+      type="button"
+      role="switch"
+      aria-checked={props.checked ? 'true' : 'false'}
+      disabled={props.disabled}
+      onClick={() => {
+        if (props.disabled !== true) {
+          props.onCheckedChange(!props.checked)
+        }
+      }}
+      class={cn(
+        'relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border border-transparent p-0.5',
+        'transition-colors duration-[var(--duration-enter)] ease-[var(--ease-out)]',
+        'disabled:cursor-not-allowed disabled:opacity-50',
+        props.checked ? 'bg-[var(--accent)]' : 'bg-[var(--bg-muted)] border-[var(--border-strong)]',
+        props.class,
       )}
-    />
-  </SwitchPrimitives.Root>
-));
-Switch.displayName = SwitchPrimitives.Root.displayName;
-
-export { Switch };
+    >
+      <span
+        aria-hidden="true"
+        class={cn(
+          'pointer-events-none block size-3.5 rounded-full bg-white shadow-xs',
+          'transition-transform duration-[var(--duration-enter)] ease-[var(--ease-out)]',
+          props.checked ? 'translate-x-4' : 'translate-x-0',
+        )}
+      />
+    </button>
+  )
+}

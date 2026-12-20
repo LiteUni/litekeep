@@ -1,17 +1,17 @@
-/// <reference types="vitest" />
-
-import tsconfigPaths from "vite-tsconfig-paths";
-import { defineConfig } from "vitest/config";
+import { defineConfig } from 'vitest/config'
 
 export default defineConfig({
-  plugins: [tsconfigPaths({ skip: (dir) => dir === ".claude" })],
   test: {
-    globalSetup: [
-      "./queue-restate/src/tests/setup/startContainers.ts",
-      "./ratelimit-redis/src/tests/setup/startContainers.ts",
+    name: 'plugins',
+    environment: 'node',
+    clearMocks: true,
+    include: [
+      'ratelimit-memory/src/index.test.ts',
+      'ratelimit-redis/src/index.test.ts',
+      'assetstore-filesystem/src/tests/**/*.test.ts',
+      'assetstore-s3/src/tests/**/*.test.ts',
+      'search-turbopuffer/src/tests/**/*.test.ts',
+      'vectorstore-turbopuffer/src/tests/**/*.test.ts',
     ],
-    teardownTimeout: 30000,
-    include: ["**/src/tests/**/*.test.ts"],
-    testTimeout: 60000,
   },
-});
+})

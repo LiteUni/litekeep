@@ -1,71 +1,76 @@
-import { createKarakeepClient } from "@karakeep/sdk";
+import type { Bookmark } from './types'
+import { createLitekeepClient } from '@liteuni/litekeep-sdk'
+import { config } from './config'
 
-import type { Bookmark } from "./types";
-import { config } from "./config";
-
-export class KarakeepAPIClient {
-  private readonly client: ReturnType<typeof createKarakeepClient>;
+export class LitekeepAPIClient {
+  private readonly client: ReturnType<typeof createLitekeepClient>
 
   constructor() {
-    this.client = createKarakeepClient({
-      baseUrl: `${config.KARAKEEP_SERVER_ADDR}/api/v1/`,
+    this.client = createLitekeepClient({
+      baseUrl: `${config.LITEKEEP_SERVER_ADDR.replace(/\/+$/, '')}/api/v1`,
       headers: {
-        "Content-Type": "application/json",
-        authorization: `Bearer ${config.KARAKEEP_API_KEY}`,
+        'Content-Type': 'application/json',
+        authorization: `Bearer ${config.LITEKEEP_API_KEY}`,
       },
-    });
+    })
   }
 
   async fetchBookmarks(limit: number): Promise<Bookmark[]> {
-    const bookmarks: Bookmark[] = [];
-    let cursor: string | null = null;
-    let hasMore = true;
+    const bookmarks: Bookmark[] = []
+    let cursor: string | null = null
 
-    while (hasMore && bookmarks.length < limit) {
-      const params: {
-        limit: number;
-        includeContent: true;
-        archived?: boolean;
-        cursor?: string;
+    while (bookmarks.length < limit) {
+      const query: {
+        limit: number
+        includeContent: boolean
+        archived: boolean
+        cursor?: string
       } = {
         limit: Math.min(limit - bookmarks.length, 50),
         includeContent: true,
         archived: false,
-      };
-
-      if (cursor) {
-        params.cursor = cursor;
+      }
+      if (cursor !== null && cursor !== '') {
+        query.cursor = cursor
       }
 
-      const { data, response, error } = await this.client.GET("/bookmarks", {
-        params: {
-          query: params,
-        },
-      });
-
-      if (error) {
-        throw new Error(`Failed to fetch bookmarks: ${String(error)}`);
+      const { data, response, error } = await this.client.GET('/bookmarks', {
+        params: { query },
+      })
+      if (error !== undefined) {
+        throw new Error(`Failed to fetch bookmarks: ${JSON.stringify(error)}`)
+      }
+      if (!response.ok || data === undefined) {
+        throw new Error(`Failed to fetch bookmarks: ${response.status}`)
       }
 
-      if (!response.ok) {
-        throw new Error(`Failed to fetch bookmarks: ${response.status}`);
-      }
-
-      const batchBookmarks = (data?.bookmarks || [])
-        .filter((b) => b.content?.type === "link")
-        .map((b) => ({
-          ...b,
-          tags: (b.tags || []).map((tag) => ({
+      for (const b of data.bookmarks) {
+        if (b.content.type !== 'link') {
+          continue
+        }
+        bookmarks.push({
+          id: b.id,
+          title: b.title ?? null,
+          content: {
+            type: b.content.type,
+            title: b.content.title ?? '',
+            url: b.content.url,
+            htmlContent: b.content.htmlContent ?? undefined,
+            description: b.content.description ?? undefined,
+          },
+          tags: b.tags.map(tag => ({
             name: tag.name,
             attachedBy: tag.attachedBy,
           })),
-        })) as Bookmark[];
+        })
+      }
 
-      bookmarks.push(...batchBookmarks);
-      cursor = data?.nextCursor || null;
-      hasMore = !!cursor;
+      cursor = data.nextCursor
+      if (cursor === null || cursor === '') {
+        break
+      }
     }
 
-    return bookmarks.slice(0, limit);
+    return bookmarks.slice(0, limit)
   }
 }

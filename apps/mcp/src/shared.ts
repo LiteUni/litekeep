@@ -1,42 +1,41 @@
-import { McpServer } from "@modelcontextprotocol/server";
-import type {
-  Icon,
-  StandardSchemaWithJSON,
-  ToolAnnotations,
-  ToolCallback,
-} from "@modelcontextprotocol/server";
-import TurndownService from "turndown";
+import type { Icon, StandardSchemaWithJSON, ToolAnnotations, ToolCallback } from '@modelcontextprotocol/server'
+import * as process from 'node:process'
+import { createLitekeepClient } from '@liteuni/litekeep-sdk'
+import { McpServer } from '@modelcontextprotocol/server'
+import TurndownService from 'turndown'
 
-import { createKarakeepClient } from "@karakeep/sdk";
+declare const __litekeepMcpVersion__: string | undefined
 
-import packageJson from "../package.json";
+export const mcpVersion = typeof __litekeepMcpVersion__ !== 'undefined' ? __litekeepMcpVersion__ : '0.36.0'
 
-const addr = process.env.KARAKEEP_API_ADDR;
-const apiKey = process.env.KARAKEEP_API_KEY;
+const addr = (process.env.LITEKEEP_API_ADDR ?? '').replace(/\/+$/, '')
+const apiKey = process.env.LITEKEEP_API_KEY ?? ''
 
-const getCustomHeaders = () => {
-  try {
-    return process.env.KARAKEEP_CUSTOM_HEADERS
-      ? JSON.parse(process.env.KARAKEEP_CUSTOM_HEADERS)
-      : {};
-  } catch (e) {
-    console.error("Failed to parse KARAKEEP_CUSTOM_HEADERS", e);
-    return {};
+function getCustomHeaders(): Record<string, string> {
+  const raw = process.env.LITEKEEP_CUSTOM_HEADERS
+  if (raw === undefined || raw.length === 0) {
+    return {}
   }
-};
+  try {
+    return JSON.parse(raw) as Record<string, string>
+  } catch (error) {
+    console.error('Failed to parse LITEKEEP_CUSTOM_HEADERS', error)
+    return {}
+  }
+}
 
-export const karakeepClient = createKarakeepClient({
+export const litekeepClient = createLitekeepClient({
   baseUrl: `${addr}/api/v1`,
   headers: {
     ...getCustomHeaders(),
-    "Content-Type": "application/json",
+    'Content-Type': 'application/json',
     authorization: `Bearer ${apiKey}`,
   },
-});
+})
 
-type ToolRegistration = (server: McpServer) => void;
+type ToolRegistration = (server: McpServer) => void
 
-const toolRegistrations: ToolRegistration[] = [];
+const toolRegistrations: ToolRegistration[] = []
 
 export function registerTool<
   OutputArgs extends StandardSchemaWithJSON,
@@ -44,32 +43,32 @@ export function registerTool<
 >(
   name: string,
   config: {
-    title?: string;
-    description?: string;
-    inputSchema?: InputArgs;
-    outputSchema?: OutputArgs;
-    annotations?: ToolAnnotations;
-    icons?: Icon[];
-    _meta?: Record<string, unknown>;
+    title?: string
+    description?: string
+    inputSchema?: InputArgs
+    outputSchema?: OutputArgs
+    annotations?: ToolAnnotations
+    icons?: Icon[]
+    _meta?: Record<string, unknown>
   },
   callback: ToolCallback<InputArgs>,
-) {
-  toolRegistrations.push((server) => {
-    server.registerTool(name, config, callback);
-  });
+): void {
+  toolRegistrations.push(server => {
+    server.registerTool(name, config, callback)
+  })
 }
 
 export function createMcpServer() {
   const server = new McpServer({
-    name: "Karakeep",
-    version: packageJson.version,
-  });
+    name: 'LiteKeep',
+    version: mcpVersion,
+  })
 
   for (const register of toolRegistrations) {
-    register(server);
+    register(server)
   }
 
-  return server;
+  return server
 }
 
-export const turndownService = new TurndownService();
+export const turndownService = new TurndownService()

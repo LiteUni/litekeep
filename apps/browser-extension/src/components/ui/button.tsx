@@ -1,58 +1,64 @@
-import type { VariantProps } from "class-variance-authority";
-import * as React from "react";
-import { Slot } from "@radix-ui/react-slot";
-import { cva } from "class-variance-authority";
+import type { ComponentProps, JSX } from '@solidjs/web'
+import { Show, merge, omit } from 'solid-js'
+import { cn } from '../../lib/cn'
+import { Spinner } from './spinner'
 
-import { cn } from "../../utils/css";
+type ButtonVariant = 'default' | 'secondary' | 'outline' | 'ghost' | 'destructive'
+type ButtonSize = 'default' | 'sm' | 'icon'
 
-const buttonVariants = cva(
-  "inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium ring-offset-background transition-all focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50",
-  {
-    variants: {
-      variant: {
-        default: "bg-primary text-primary-foreground hover:bg-primary/90",
-        destructive:
-          "bg-destructive text-destructive-foreground hover:bg-destructive/90 dark:bg-destructive/60",
-        outline:
-          "border border-input bg-background shadow-sm hover:bg-accent hover:text-accent-foreground dark:bg-input/30 dark:hover:bg-input/50",
-        secondary:
-          "bg-secondary text-secondary-foreground hover:bg-secondary/80",
-        ghost: "hover:bg-accent hover:text-accent-foreground",
-        link: "text-primary underline-offset-4 hover:underline",
-      },
-      size: {
-        default: "h-10 px-4 py-2",
-        sm: "h-9 rounded-md px-3",
-        lg: "h-11 rounded-md px-8",
-        icon: "h-10 w-10",
-      },
-    },
-    defaultVariants: {
-      variant: "default",
-      size: "default",
-    },
-  },
-);
-
-export interface ButtonProps
-  extends
-    React.ButtonHTMLAttributes<HTMLButtonElement>,
-    VariantProps<typeof buttonVariants> {
-  asChild?: boolean;
+export interface ButtonProps extends ComponentProps<'button'> {
+  variant?: ButtonVariant
+  size?: ButtonSize
+  loading?: boolean
 }
 
-const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
-  ({ className, variant, size, asChild = false, ...props }, ref) => {
-    const Comp = asChild ? Slot : "button";
-    return (
-      <Comp
-        className={cn(buttonVariants({ variant, size, className }))}
-        ref={ref}
-        {...props}
-      />
-    );
-  },
-);
-Button.displayName = "Button";
+const variantClasses: Record<ButtonVariant, string> = {
+  default: 'bg-[var(--primary)] text-[var(--primary-fg)] hover:opacity-90 shadow-xs',
+  secondary: 'bg-[var(--bg-subtle)] text-[var(--fg)] hover:bg-[var(--bg-muted)] border border-[var(--border)]',
+  outline: 'border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--fg)] hover:bg-[var(--hover)]',
+  ghost: 'bg-transparent text-[var(--fg)] hover:bg-[var(--hover)]',
+  destructive: 'bg-[var(--destructive)] text-[var(--destructive-fg)] hover:opacity-90 shadow-xs',
+}
 
-export { Button, buttonVariants };
+const sizeClasses: Record<ButtonSize, string> = {
+  default: 'h-9 px-3.5 text-sm',
+  sm: 'h-7 px-2.5 text-xs',
+  icon: 'size-8 p-0',
+}
+
+/**
+ * Interactive button supporting visual variants, sizes, and loading spinner
+ */
+export function Button(rawProps: ButtonProps) {
+  const defaults: {
+    variant: ButtonVariant
+    size: ButtonSize
+    type: JSX.ButtonHTMLAttributes<HTMLButtonElement>['type']
+  } = {
+    variant: 'default',
+    size: 'default',
+    type: 'button',
+  }
+  const props = merge(defaults, rawProps)
+  const rest = omit(props, 'variant', 'size', 'loading', 'class', 'children', 'disabled')
+
+  return (
+    <button
+      {...rest}
+      disabled={props.disabled === true || props.loading === true}
+      class={cn(
+        'inline-flex items-center justify-center gap-1.5 rounded-[var(--radius-md)] font-medium whitespace-nowrap select-none',
+        'transition-all duration-[var(--duration-press)] ease-[var(--ease-out)] active:scale-[0.98]',
+        'disabled:pointer-events-none disabled:opacity-50',
+        variantClasses[props.variant],
+        sizeClasses[props.size],
+        props.class,
+      )}
+    >
+      <Show when={props.loading}>
+        <Spinner class="size-3.5" />
+      </Show>
+      {props.children}
+    </button>
+  )
+}

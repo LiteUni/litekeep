@@ -6,15 +6,15 @@ spec:
   replicas: 1
   selector:
     matchLabels:
-      app: karakeep-web
+      app: litekeep-web
   template:
     metadata:
       labels:
-        app: karakeep-web
+        app: litekeep-web
     spec:
       containers:
         - name: web
-          image: ghcr.io/karakeep-app/karakeep
+          image: ghcr.io/liteuni/litekeep
           imagePullPolicy: Always
           ports:
             - containerPort: 3000
@@ -31,9 +31,9 @@ spec:
               name: data
           envFrom:
             - secretRef:
-                name: karakeep-secrets
+                name: litekeep-secrets
             - configMapRef:
-                name: karakeep-configuration
+                name: litekeep-configuration
       volumes:
         - name: data
           persistentVolumeClaim:

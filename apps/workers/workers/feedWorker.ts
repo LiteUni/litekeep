@@ -1,32 +1,35 @@
-import { and, eq, inArray } from "drizzle-orm";
-import cron from "node-cron";
-import { TRPCError } from "@trpc/server";
-import { ZodError } from "zod";
+import type { FeedFetcher } from './feed/common'
+import type { ZFeedRequestSchema } from '@liteuni/litekeep-core'
+import type { DequeuedJob } from '@liteuni/litekeep-shared/queueing'
+import {
+  addLogFields,
+  bookmarksService,
+  buildImpersonatingAuthedContext,
+  FeedQueue,
+  isAppError,
+  QuotaService,
+} from '@liteuni/litekeep-core'
+import { db } from '@liteuni/litekeep-db'
+import { rssFeedImportsTable, rssFeedsTable, users } from '@liteuni/litekeep-db/schema'
+import serverConfig from '@liteuni/litekeep-shared/config'
+import logger from '@liteuni/litekeep-shared/logger'
+import { getQueueClient } from '@liteuni/litekeep-shared/queueing'
+import { BookmarkTypes } from '@liteuni/litekeep-shared/schemas/bookmarks'
+import { and, eq, inArray } from 'drizzle-orm'
+import cron from 'node-cron'
+import { ZodError } from 'zod'
+import { workerStatsCounter } from '../metrics'
+import { withWorkerEventLog, withWorkerTracing } from '../workerTracing'
+import { FEED_JOB_TIMEOUT_SEC } from './feed/common'
+import { localFeedFetcher } from './feed/localFeedFetcher'
+import { remoteFeedFetcher } from './feed/remoteFeedFetcher'
 
-import type { ZFeedRequestSchema } from "@karakeep/shared-server";
-import { db } from "@karakeep/db";
-import { rssFeedImportsTable, rssFeedsTable, users } from "@karakeep/db/schema";
-import { addLogFields, FeedQueue, QuotaService } from "@karakeep/shared-server";
-import serverConfig from "@karakeep/shared/config";
-import logger from "@karakeep/shared/logger";
-import { DequeuedJob, getQueueClient } from "@karakeep/shared/queueing";
-import { BookmarkTypes } from "@karakeep/shared/types/bookmarks";
-
-import type { FeedFetcher } from "./feed/common";
-import { workerStatsCounter } from "../metrics";
-import { buildImpersonatingTRPCClient } from "../trpc";
-import { withWorkerEventLog, withWorkerTracing } from "../workerTracing";
-import { FEED_JOB_TIMEOUT_SEC } from "./feed/common";
-import { localFeedFetcher } from "./feed/localFeedFetcher";
-import { remoteFeedFetcher } from "./feed/remoteFeedFetcher";
-
-type FeedRunResult = "success" | "failure";
+type FeedRunResult = 'success' | 'failure'
 
 // Feeds are untrusted, so they're fetched and parsed by the remote sandbox
 // when there's one.
-const feedFetcher: FeedFetcher = serverConfig.sandbox.url
-  ? remoteFeedFetcher
-  : localFeedFetcher;
+const feedFetcher: FeedFetcher =
+  serverConfig.sandbox.url !== undefined && serverConfig.sandbox.url.length > 0 ? remoteFeedFetcher : localFeedFetcher
 
 /**
  * Deterministically maps a feed ID to a minute offset within the hour (0-59).
@@ -34,150 +37,131 @@ const feedFetcher: FeedFetcher = serverConfig.sandbox.url
  */
 function getFeedMinuteOffset(feedId: string): number {
   // Simple hash function: sum character codes
-  let hash = 0;
+  let hash = 0
   for (let i = 0; i < feedId.length; i++) {
-    hash = (hash << 5) - hash + feedId.charCodeAt(i);
-    hash = hash & hash; // Convert to 32-bit integer
+    hash = (hash << 5) - hash + feedId.charCodeAt(i)
+    hash = hash & hash // Convert to 32-bit integer
   }
   // Return a minute offset between 0 and 59
-  return Math.abs(hash) % 60;
+  return Math.abs(hash) % 60
 }
 
 function getErrorMessage(error: unknown): string {
-  if (error instanceof TRPCError) {
+  if (isAppError(error)) {
     if (error.cause instanceof ZodError) {
       const validationMessage = error.cause.issues
-        .map((issue) => {
-          const path = issue.path.join(".");
-          return path ? `${path}: ${issue.message}` : issue.message;
+        .map(issue => {
+          const path = issue.path.join('.')
+          return path ? `${path}: ${issue.message}` : issue.message
         })
-        .join("; ");
+        .join('; ')
 
-      return `${error.code}: ${validationMessage}`;
+      return `${error.code}: ${validationMessage}`
     }
 
-    return `${error.code}: ${error.message}`;
+    return `${error.code}: ${error.message}`
   }
 
   if (error instanceof Error) {
-    return error.message;
+    return error.message
   }
 
-  return String(error);
+  return String(error)
 }
 
-export const FeedRefreshingWorker = cron.schedule(
-  "0 * * * *",
-  async () => {
-    logger.info("[feed] Scheduling feed refreshing jobs ...");
-    try {
-      const feeds = await db
-        .select({
-          id: rssFeedsTable.id,
-          userId: rssFeedsTable.userId,
-          bookmarkQuota: users.bookmarkQuota,
-        })
-        .from(rssFeedsTable)
-        .innerJoin(users, eq(users.id, rssFeedsTable.userId))
-        .where(eq(rssFeedsTable.enabled, true));
+async function scheduleFeedRefreshJobs(): Promise<void> {
+  logger.info('[feed] Scheduling feed refreshing jobs ...')
+  try {
+    const feeds = await db
+      .select({
+        id: rssFeedsTable.id,
+        userId: rssFeedsTable.userId,
+        bookmarkQuota: users.bookmarkQuota,
+      })
+      .from(rssFeedsTable)
+      .innerJoin(users, eq(users.id, rssFeedsTable.userId))
+      .where(eq(rssFeedsTable.enabled, true))
 
-      const currentHour = new Date();
-      currentHour.setMinutes(0, 0, 0);
-      const hourlyWindow = currentHour.toISOString();
-      const now = new Date();
-      const currentMinute = now.getMinutes();
+    const currentHour = new Date()
+    currentHour.setMinutes(0, 0, 0)
+    const hourlyWindow = currentHour.toISOString()
+    const now = new Date()
+    const currentMinute = now.getMinutes()
 
-      // Skip the feeds of users who can't create more bookmarks anyway. Only
-      // users with a bookmark quota need the check, and only once per run.
-      const userHasQuota = new Map<string, boolean>();
-      for (const feed of feeds) {
-        let hasQuota =
-          feed.bookmarkQuota === null ? true : userHasQuota.get(feed.userId);
-        if (hasQuota === undefined) {
-          hasQuota = (await QuotaService.canCreateBookmark(db, feed.userId))
-            .result;
-          userHasQuota.set(feed.userId, hasQuota);
-        }
-        if (!hasQuota) {
-          logger.debug(
-            `[feed] User ${feed.userId} is out of bookmark quota. Not scheduling feed ${feed.id}.`,
-          );
-          continue;
-        }
-
-        const idempotencyKey = `${feed.id}-${hourlyWindow}`;
-        const targetMinute = getFeedMinuteOffset(feed.id);
-
-        // Calculate delay: if target minute has passed, schedule for next hour
-        let delayMinutes = targetMinute - currentMinute;
-        if (delayMinutes < 0) {
-          delayMinutes += 60;
-        }
-        const delayMs = delayMinutes * 60 * 1000;
-
-        logger.debug(
-          `[feed] Scheduling feed ${feed.id} at minute ${targetMinute} (delay: ${delayMinutes} minutes)`,
-        );
-
-        await FeedQueue.enqueue(
-          {
-            feedId: feed.id,
-          },
-          {
-            idempotencyKey,
-            groupId: feed.userId,
-            delayMs,
-          },
-        );
+    // Skip the feeds of users who can't create more bookmarks anyway. Only
+    // users with a bookmark quota need the check, and only once per run.
+    const userHasQuota = new Map<string, boolean>()
+    for (const feed of feeds) {
+      let hasQuota = feed.bookmarkQuota === null ? true : userHasQuota.get(feed.userId)
+      if (hasQuota === undefined) {
+        hasQuota = (await QuotaService.canCreateBookmark(db, feed.userId)).result
+        userHasQuota.set(feed.userId, hasQuota)
       }
-    } catch (error) {
-      logger.error(`[feed] Error scheduling feed refreshing jobs: ${error}`);
+      if (!hasQuota) {
+        logger.debug(`[feed] User ${feed.userId} is out of bookmark quota. Not scheduling feed ${feed.id}.`)
+        continue
+      }
+
+      const idempotencyKey = `${feed.id}-${hourlyWindow}`
+      const targetMinute = getFeedMinuteOffset(feed.id)
+
+      // Calculate delay: if target minute has passed, schedule for next hour
+      let delayMinutes = targetMinute - currentMinute
+      if (delayMinutes < 0) {
+        delayMinutes += 60
+      }
+      const delayMs = delayMinutes * 60 * 1000
+
+      logger.debug(`[feed] Scheduling feed ${feed.id} at minute ${targetMinute} (delay: ${delayMinutes} minutes)`)
+
+      await FeedQueue.enqueue(
+        {
+          feedId: feed.id,
+        },
+        {
+          idempotencyKey,
+          groupId: feed.userId,
+          delayMs,
+        },
+      )
     }
-  },
-  {
-    runOnInit: false,
-    scheduled: false,
-  },
-);
+  } catch (error) {
+    logger.error(`[feed] Error scheduling feed refreshing jobs: ${getErrorMessage(error)}`)
+  }
+}
+
+export const FeedRefreshingWorker = cron.createTask('0 * * * *', () => {
+  void scheduleFeedRefreshJobs()
+})
 
 export class FeedWorker {
   static async build() {
-    logger.info("Starting feed worker ...");
-    const worker = (await getQueueClient())!.createRunner<
-      ZFeedRequestSchema,
-      FeedRunResult
-    >(
+    logger.info('Starting feed worker ...')
+    const worker = (await getQueueClient()).createRunner<ZFeedRequestSchema, FeedRunResult>(
       FeedQueue,
       {
-        run: withWorkerTracing(
-          "feedWorker.run",
-          withWorkerEventLog("feedWorker.run", run),
-        ),
+        run: withWorkerTracing('feedWorker.run', withWorkerEventLog('feedWorker.run', run)),
         onComplete: async (job, result) => {
-          workerStatsCounter.labels("feed", "completed").inc();
-          const jobId = job.id;
-          logger.info(
-            `[feed][${jobId}] Completed with fetch status: ${result}`,
-          );
+          workerStatsCounter.labels('feed', 'completed').inc()
+          const jobId = job.id
+          logger.info(`[feed][${jobId}] Completed with fetch status: ${result}`)
           await db
             .update(rssFeedsTable)
             .set({ lastFetchedStatus: result, lastFetchedAt: new Date() })
-            .where(eq(rssFeedsTable.id, job.data?.feedId));
+            .where(eq(rssFeedsTable.id, job.data?.feedId))
         },
-        onError: async (job) => {
-          workerStatsCounter.labels("feed", "failed").inc();
-          if (job.numRetriesLeft == 0) {
-            workerStatsCounter.labels("feed", "failed_permanent").inc();
+        onError: async job => {
+          workerStatsCounter.labels('feed', 'failed').inc()
+          if (job.numRetriesLeft === 0) {
+            workerStatsCounter.labels('feed', 'failed_permanent').inc()
           }
-          const jobId = job.id;
-          logger.error(
-            `[feed][${jobId}] Feed fetch job failed: ${job.error}\n${job.error.stack}`,
-          );
+          const jobId = job.id
+          logger.error(`[feed][${jobId}] Feed fetch job failed: ${job.error}\n${job.error.stack}`)
           if (job.data) {
             await db
               .update(rssFeedsTable)
-              .set({ lastFetchedStatus: "failure", lastFetchedAt: new Date() })
-              .where(eq(rssFeedsTable.id, job.data?.feedId));
+              .set({ lastFetchedStatus: 'failure', lastFetchedAt: new Date() })
+              .where(eq(rssFeedsTable.id, job.data?.feedId))
           }
         },
       },
@@ -186,79 +170,66 @@ export class FeedWorker {
         pollIntervalMs: 1000,
         timeoutSecs: FEED_JOB_TIMEOUT_SEC,
       },
-    );
+    )
 
-    return worker;
+    return worker
   }
 }
 
-async function run(
-  req: DequeuedJob<ZFeedRequestSchema>,
-): Promise<FeedRunResult> {
-  const jobId = req.id;
-  addLogFields<"feedWorker.run">({ "feed.id": req.data.feedId });
+async function run(req: DequeuedJob<ZFeedRequestSchema>): Promise<FeedRunResult> {
+  const jobId = req.id
+  addLogFields<'feedWorker.run'>({ 'feed.id': req.data.feedId })
   const feed = await db.query.rssFeedsTable.findFirst({
     where: eq(rssFeedsTable.id, req.data.feedId),
-  });
+  })
   if (!feed) {
-    throw new Error(
-      `[feed][${jobId}] Feed with id ${req.data.feedId} not found`,
-    );
+    throw new Error(`[feed][${jobId}] Feed with id ${req.data.feedId} not found`)
   }
-  addLogFields<"feedWorker.run">({
-    "feed.url": feed.url,
-    "user.id": feed.userId,
-  });
+  addLogFields<'feedWorker.run'>({
+    'feed.url': feed.url,
+    'user.id': feed.userId,
+  })
 
   // If the user doesn't have bookmark quota, don't bother with fetching the feed
   {
-    const quotaResult = await QuotaService.canCreateBookmark(db, feed.userId);
+    const quotaResult = await QuotaService.canCreateBookmark(db, feed.userId)
     if (!quotaResult.result) {
       logger.debug(
         `[feed][${jobId}] User ${feed.userId} doesn't have enough quota to create bookmarks. Skipping feed fetching.`,
-      );
-      addLogFields<"feedWorker.run">({ "feed.skipped_quota": true });
-      return "success";
+      )
+      addLogFields<'feedWorker.run'>({ 'feed.skipped_quota': true })
+      return 'success'
     }
   }
 
-  logger.info(
-    `[feed][${jobId}] Starting fetching feed "${feed.name}" (${feed.id}) ...`,
-  );
+  logger.info(`[feed][${jobId}] Starting fetching feed "${feed.name}" (${feed.id}) ...`)
 
   const result = await feedFetcher.fetch({
     jobId,
     url: feed.url,
     abortSignal: req.abortSignal,
-  });
+  })
   if (result.statusCode !== undefined) {
-    addLogFields<"feedWorker.run">({ "feed.status_code": result.statusCode });
+    addLogFields<'feedWorker.run'>({ 'feed.status_code': result.statusCode })
   }
-  if (result.status === "failed") {
+  if (result.status === 'failed') {
     logger.warn(
       `[feed][${jobId}] ${result.reason} ("${feed.name}", ${feed.id}). Skipping until the next scheduled fetch.`,
-    );
-    return "failure";
+    )
+    return 'failure'
   }
-  const feedItems = result.items;
+  const feedItems = result.items
 
-  logger.info(
-    `[feed][${jobId}] Successfully fetched feed "${feed.name}" (${feed.id}) ...`,
-  );
+  logger.info(`[feed][${jobId}] Successfully fetched feed "${feed.name}" (${feed.id}) ...`)
 
-  addLogFields<"feedWorker.run">({ "feed.items_found": feedItems.length });
-  await db
-    .update(rssFeedsTable)
-    .set({ lastSuccessfulFetchAt: new Date() })
-    .where(eq(rssFeedsTable.id, feed.id));
+  addLogFields<'feedWorker.run'>({ 'feed.items_found': feedItems.length })
+  await db.update(rssFeedsTable).set({ lastSuccessfulFetchAt: new Date() }).where(eq(rssFeedsTable.id, feed.id))
 
-  logger.info(
-    `[feed][${jobId}] Found ${feedItems.length} entries in feed "${feed.name}" (${feed.id}) ...`,
-  );
+  logger.info(`[feed][${jobId}] Found ${feedItems.length} entries in feed "${feed.name}" (${feed.id}) ...`)
 
   if (feedItems.length === 0) {
-    logger.info(`[feed][${jobId}] No entries found.`);
-    return "success";
+    logger.info(`[feed][${jobId}] No entries found.`)
+    return 'success'
   }
 
   const exitingEntries = await db.query.rssFeedImportsTable.findMany({
@@ -266,62 +237,57 @@ async function run(
       eq(rssFeedImportsTable.rssFeedId, feed.id),
       inArray(
         rssFeedImportsTable.entryId,
-        feedItems.map((item) => item.guid).filter((id): id is string => !!id),
+        feedItems.map(item => item.guid).filter((id): id is string => id !== undefined && id.length > 0),
       ),
     ),
-  });
+  })
 
   const newEntries = feedItems.filter(
-    (item) =>
-      !exitingEntries.some((entry) => entry.entryId === item.guid) &&
-      item.link &&
-      item.guid,
-  );
-  addLogFields<"feedWorker.run">({ "feed.items_new": newEntries.length });
+    item =>
+      !exitingEntries.some(entry => entry.entryId === item.guid) &&
+      item.link !== undefined &&
+      item.link.length > 0 &&
+      item.guid !== undefined &&
+      item.guid.length > 0,
+  )
+  addLogFields<'feedWorker.run'>({ 'feed.items_new': newEntries.length })
 
   if (newEntries.length === 0) {
-    logger.info(
-      `[feed][${jobId}] No new entries found in feed "${feed.name}" (${feed.id}).`,
-    );
-    return "success";
+    logger.info(`[feed][${jobId}] No new entries found in feed "${feed.name}" (${feed.id}).`)
+    return 'success'
   }
 
-  logger.info(
-    `[feed][${jobId}] Found ${newEntries.length} new entries in feed "${feed.name}" (${feed.id}) ...`,
-  );
+  logger.info(`[feed][${jobId}] Found ${newEntries.length} new entries in feed "${feed.name}" (${feed.id}) ...`)
 
-  const trpcClient = await buildImpersonatingTRPCClient(feed.userId);
+  const authedCtx = await buildImpersonatingAuthedContext(feed.userId)
 
   const createdBookmarks = await Promise.allSettled(
-    newEntries.map((item) =>
-      trpcClient.bookmarks.createBookmark({
+    newEntries.map(async item =>
+      bookmarksService.createBookmark(authedCtx, {
         type: BookmarkTypes.LINK,
         url: item.link!,
         title: item.title,
-        source: "rss",
+        source: 'rss',
       }),
     ),
-  );
+  )
   const bookmarkCreationFailures = createdBookmarks.flatMap((bookmark, idx) =>
-    bookmark.status === "rejected"
-      ? [{ item: newEntries[idx], reason: bookmark.reason }]
-      : [],
-  );
-  const createdBookmarkCount =
-    createdBookmarks.length - bookmarkCreationFailures.length;
-  addLogFields<"feedWorker.run">({
-    "feed.bookmarks_created": createdBookmarkCount,
-    "feed.bookmarks_failed": bookmarkCreationFailures.length,
-  });
+    bookmark.status === 'rejected' ? [{ item: newEntries[idx], reason: bookmark.reason as unknown }] : [],
+  )
+  const createdBookmarkCount = createdBookmarks.length - bookmarkCreationFailures.length
+  addLogFields<'feedWorker.run'>({
+    'feed.bookmarks_created': createdBookmarkCount,
+    'feed.bookmarks_failed': bookmarkCreationFailures.length,
+  })
 
   if (bookmarkCreationFailures.length > 0) {
     logger.warn(
       `[feed][${jobId}] Failed to create ${bookmarkCreationFailures.length}/${newEntries.length} bookmarks from feed "${feed.name}" (${feed.id}).`,
-    );
+    )
     for (const failure of bookmarkCreationFailures.slice(0, 3)) {
       logger.debug(
         `[feed][${jobId}] Bookmark creation failed for feed item "${failure.item.title ?? failure.item.guid}" (${failure.item.link}): ${getErrorMessage(failure.reason)}`,
-      );
+      )
     }
   }
 
@@ -329,26 +295,22 @@ async function run(
   if (feed.importTags) {
     await Promise.allSettled(
       newEntries.map(async (item, idx) => {
-        const bookmark = createdBookmarks[idx];
-        if (
-          bookmark.status === "fulfilled" &&
-          item.categories &&
-          item.categories.length > 0
-        ) {
+        const bookmark = createdBookmarks[idx]
+        if (bookmark.status === 'fulfilled' && item.categories && item.categories.length > 0) {
           try {
-            await trpcClient.bookmarks.updateTags({
+            await bookmarksService.updateTags(authedCtx, {
               bookmarkId: bookmark.value.id,
-              attach: item.categories.map((tagName) => ({ tagName })),
+              attach: item.categories.map(tagName => ({ tagName })),
               detach: [],
-            });
+            })
           } catch (error) {
             logger.warn(
-              `[feed][${jobId}] Failed to attach tags to bookmark ${bookmark.value.id}: ${error}`,
-            );
+              `[feed][${jobId}] Failed to attach tags to bookmark ${bookmark.value.id}: ${getErrorMessage(error)}`,
+            )
           }
         }
       }),
-    );
+    )
   }
 
   // It's ok if this is not transactional as the bookmarks will get linked in the next iteration.
@@ -356,19 +318,19 @@ async function run(
     .insert(rssFeedImportsTable)
     .values(
       newEntries.map((item, idx) => {
-        const b = createdBookmarks[idx];
+        const b = createdBookmarks[idx]
         return {
           entryId: item.guid!,
-          bookmarkId: b.status === "fulfilled" ? b.value.id : null,
+          bookmarkId: b.status === 'fulfilled' ? b.value.id : null,
           rssFeedId: feed.id,
-        };
+        }
       }),
     )
-    .onConflictDoNothing();
+    .onConflictDoNothing()
 
   logger.info(
-    `[feed][${jobId}] Imported ${newEntries.length} feed entries from feed "${feed.name}" (${feed.id}); created ${createdBookmarkCount} bookmarks${bookmarkCreationFailures.length > 0 ? `, failed to create ${bookmarkCreationFailures.length}` : ""}.`,
-  );
+    `[feed][${jobId}] Imported ${newEntries.length} feed entries from feed "${feed.name}" (${feed.id}); created ${createdBookmarkCount} bookmarks${bookmarkCreationFailures.length > 0 ? `, failed to create ${bookmarkCreationFailures.length}` : ''}.`,
+  )
 
-  return "success";
+  return 'success'
 }

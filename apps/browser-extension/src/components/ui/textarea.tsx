@@ -1,23 +1,30 @@
-import * as React from "react";
+import type { ComponentProps } from '@solidjs/web'
+import { omit } from 'solid-js'
+import { cn } from '../../lib/cn'
 
-import { cn } from "../../utils/css";
+export interface TextareaProps extends ComponentProps<'textarea'> {
+  invalid?: boolean
+}
 
-export type TextareaProps = React.TextareaHTMLAttributes<HTMLTextAreaElement>;
+/**
+ * Multi-line text input styled with design tokens
+ */
+export function Textarea(props: TextareaProps) {
+  const rest = omit(props, 'class', 'invalid')
 
-const Textarea = React.forwardRef<HTMLTextAreaElement, TextareaProps>(
-  ({ className, ...props }, ref) => {
-    return (
-      <textarea
-        className={cn(
-          "flex min-h-[80px] w-full rounded-md border border-input bg-background px-3 py-2 text-sm shadow-sm transition-[color,box-shadow] placeholder:text-muted-foreground focus-visible:border-ring focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-input/30",
-          className,
-        )}
-        ref={ref}
-        {...props}
-      />
-    );
-  },
-);
-Textarea.displayName = "Textarea";
-
-export { Textarea };
+  return (
+    <textarea
+      {...rest}
+      aria-invalid={props.invalid ? 'true' : undefined}
+      class={cn(
+        'min-h-[84px] w-full resize-y rounded-[var(--radius-md)] border bg-[var(--bg-elevated)] px-3 py-2 text-sm text-[var(--fg)]',
+        'placeholder:text-[var(--fg-subtle)] shadow-2xs transition-colors duration-[var(--duration-press)]',
+        'disabled:cursor-not-allowed disabled:opacity-50',
+        props.invalid
+          ? 'border-[var(--destructive)] focus-visible:outline-[var(--destructive)]'
+          : 'border-[var(--border-strong)]',
+        props.class,
+      )}
+    />
+  )
+}

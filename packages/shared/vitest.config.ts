@@ -1,14 +1,10 @@
-/// <reference types="vitest" />
+import { defineConfig } from 'vitest/config'
 
-import tsconfigPaths from "vite-tsconfig-paths";
-import { defineConfig } from "vitest/config";
-
-// https://vitejs.dev/config/
 export default defineConfig({
-  plugins: [tsconfigPaths({ skip: (dir) => dir === ".claude" })],
   test: {
-    alias: {
-      "@/*": "./*",
-    },
+    name: 'shared',
+    environment: 'node',
+    clearMocks: true,
+    include: ['src/**/*.test.ts'],
   },
-});
+})

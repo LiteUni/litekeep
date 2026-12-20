@@ -1,26 +1,12 @@
-# See https://help.github.com/articles/ignoring-files/ for more about ignoring files.
-
 # dependencies
-node_modules
-.pnp
-.pnpm-store
-.pnp.js
-.yarn/install-state.gz
+node_modules/
 
 # testing
-coverage
-
-# next.js
-.next/
-**/next-env.d.ts
-
-# astro
-.astro/
-out/
+coverage/
 
 # production
-build
-dist
+build/
+dist/
 
 # misc
 .DS_Store
@@ -28,48 +14,35 @@ dist
 
 # debug
 npm-debug.log*
-yarn-debug.log*
-yarn-error.log*
+pnpm-debug.log*
 
 # local env files
 .env*.local
 .env
 
-# vercel
-.vercel
-
 # typescript
 *.tsbuildinfo
 
-# The sqlite database
+# sqlite database and local data
 **/*.db
-data
+data/
 
-# PWA Files
-**/public/sw.js
-**/public/workbox-*.js
-**/public/worker-*.js
-**/public/sw.js.map
-**/public/workbox-*.js.map
-**/public/worker-*.js.map
+# devenv
+.devenv*
+devenv.local.nix
+devenv.local.yaml
+.mcp.json
+.agents/
+.claude/
 
-# Turbo
-.turbo
-
-# Idea
-.idea
+# editors and AI local state
+.idea/
 *.iml
-
-# Aider
+.vscode/
 .aider*
-
-# VS-Code
-.vscode
 auth_failures.log
 .claude/settings.local.json
-
-# Local directory for AI agent contexts
+.claude/worktrees/
 .aicontext/
-.codex
-.claude/worktrees
+.codex/
 jean.json

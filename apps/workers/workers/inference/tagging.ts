@@ -1,94 +1,84 @@
-import { and, eq, inArray } from "drizzle-orm";
-import { z } from "zod";
-import { getVectorStoreClient } from "@karakeep/shared/vectorStore";
-
-import type { ZOpenAIRequest } from "@karakeep/shared-server";
-import type {
-  InferenceClient,
-  InferenceResponse,
-} from "@karakeep/shared/inference";
-import type { ZTagStyle } from "@karakeep/shared/types/users";
-import { db } from "@karakeep/db";
-import {
-  bookmarks,
-  bookmarkTags,
-  customPrompts,
-  tagsOnBookmarks,
-  users,
-} from "@karakeep/db/schema";
+import type { ZOpenAIRequest } from '@liteuni/litekeep-core'
+import type { InferenceClient, InferenceResponse } from '@liteuni/litekeep-shared/inference'
+import type { DequeuedJob, EnqueueOptions } from '@liteuni/litekeep-shared/queueing'
+import type { ZTagStyle } from '@liteuni/litekeep-shared/schemas/users'
+import { Buffer } from 'node:buffer'
 import {
   addLogFields,
   ASSET_TYPES,
+  Bookmark,
+  buildImpersonatingAuthedContext,
   readAsset,
+  RuleEngine,
   setSpanAttributes,
+  tagsService,
   triggerSearchReindex,
-} from "@karakeep/shared-server";
-import serverConfig from "@karakeep/shared/config";
-import logger from "@karakeep/shared/logger";
-import { buildImagePrompt } from "@karakeep/shared/prompts";
-import { buildTextPrompt } from "@karakeep/shared/prompts.server";
-import { DequeuedJob, EnqueueOptions } from "@karakeep/shared/queueing";
-import { RuleEngine } from "@karakeep/trpc/lib/ruleEngine";
-import { Bookmark } from "@karakeep/trpc/models/bookmarks";
-import { WebhooksService } from "@karakeep/trpc/models/webhooks.service";
-
-import { getBookmarkDomain } from "../../network";
-import { buildImpersonatingTRPCClient } from "../../trpc";
+  WebhooksService,
+} from '@liteuni/litekeep-core'
+import { db } from '@liteuni/litekeep-db'
+import { bookmarks, bookmarkTags, customPrompts, tagsOnBookmarks, users } from '@liteuni/litekeep-db/schema'
+import serverConfig from '@liteuni/litekeep-shared/config'
+import { buildImagePrompt, buildTextPrompt } from '@liteuni/litekeep-shared/inference'
+import logger from '@liteuni/litekeep-shared/logger'
+import { getVectorStoreClient } from '@liteuni/litekeep-shared/vector-store'
+import { and, eq, inArray } from 'drizzle-orm'
+import { z } from 'zod'
+import { getBookmarkDomain } from '../../network'
 
 /**
  * The maximum length of the relevant tag names to avoid bloating the inference context.
  */
-const RELEVANT_TAG_TRUNCATE_LENGTH = 1000;
+const RELEVANT_TAG_TRUNCATE_LENGTH = 1000
 
 const openAIResponseSchema = z.object({
   tags: z.array(z.string()),
-});
+})
 
 function parseJsonFromLLMResponse(response: string): unknown {
-  const trimmedResponse = response.trim();
+  const trimmedResponse = response.trim()
 
   // Try parsing the response as-is first
   try {
-    return JSON.parse(trimmedResponse);
+    return JSON.parse(trimmedResponse)
   } catch {
     // If that fails, try to extract JSON from markdown code blocks
-    const jsonBlockRegex = /```(?:json)?\s*(\{[\s\S]*?\})\s*```/i;
-    const match = trimmedResponse.match(jsonBlockRegex);
+    const jsonBlockRegex = /```(?:json)?\s*(\{[\s\S]*?\})\s*```/i
+    const match = trimmedResponse.match(jsonBlockRegex)
 
     if (match) {
       try {
-        return JSON.parse(match[1]);
+        return JSON.parse(match[1])
       } catch {
         // Fall through to other extraction methods
       }
     }
 
     // Try to find JSON object boundaries in the text
-    const jsonObjectRegex = /\{[\s\S]*\}/;
-    const objectMatch = trimmedResponse.match(jsonObjectRegex);
+    const jsonObjectRegex = /\{[\s\S]*\}/
+    const objectMatch = trimmedResponse.match(jsonObjectRegex)
 
     if (objectMatch) {
       try {
-        return JSON.parse(objectMatch[0]);
+        return JSON.parse(objectMatch[0])
       } catch {
         // Fall through to final attempt
       }
     }
 
     // Last resort: try to parse the original response again to get the original error
-    return JSON.parse(trimmedResponse);
+    return JSON.parse(trimmedResponse)
   }
 }
 
 function tagNormalizer() {
   // This function needs to be in sync with the generated normalizedName column in bookmarkTags
   function normalizeTag(tag: string) {
-    return tag.toLowerCase().replace(/[ \-_]/g, "");
+    return tag.toLowerCase().replace(/[ \-_]/g, '')
   }
 
   return {
     normalizeTag,
-  };
+  }
 }
 async function buildPrompt(
   bookmark: NonNullable<Awaited<ReturnType<typeof fetchBookmark>>>,
@@ -97,48 +87,42 @@ async function buildPrompt(
   curatedTags?: string[],
   potentialRelevantTags?: string[],
 ): Promise<string | null> {
-  const prompts = await fetchCustomPrompts(bookmark.userId, "text");
-  if (bookmark.link) {
-    let content =
-      (await Bookmark.getBookmarkPlainTextContent(
-        bookmark.link,
-        bookmark.userId,
-      )) ?? "";
+  const prompts = await fetchCustomPrompts(bookmark.userId, 'text')
+  if (bookmark.link !== null && bookmark.link !== undefined) {
+    const content = (await Bookmark.getBookmarkPlainTextContent(bookmark.link, bookmark.userId)) ?? ''
 
-    if (!bookmark.link.description && !content) {
+    if ((bookmark.link.description === null || bookmark.link.description.length === 0) && content.length === 0) {
       // No content to infer from; signal skip to avoid marking job as failed
-      logger.info(
-        `[inference] No content found for link "${bookmark.id}". Skipping tagging.`,
-      );
-      return null;
+      logger.info(`[inference] No content found for link "${bookmark.id}". Skipping tagging.`)
+      return null
     }
-    return await buildTextPrompt(
+    return buildTextPrompt(
       inferredTagLang,
       prompts,
       `URL: ${bookmark.link.url}
-Title: ${bookmark.link.title ?? ""}
-Description: ${bookmark.link.description ?? ""}
-Content: ${content ?? ""}`,
+Title: ${bookmark.link.title ?? ''}
+Description: ${bookmark.link.description ?? ''}
+Content: ${content ?? ''}`,
       serverConfig.inference.contextLength,
       tagStyle,
       curatedTags,
       potentialRelevantTags,
-    );
+    )
   }
 
-  if (bookmark.text) {
-    return await buildTextPrompt(
+  if (bookmark.text !== null && bookmark.text !== undefined) {
+    return buildTextPrompt(
       inferredTagLang,
       prompts,
-      bookmark.text.text ?? "",
+      bookmark.text.text ?? '',
       serverConfig.inference.contextLength,
       tagStyle,
       curatedTags,
       potentialRelevantTags,
-    );
+    )
   }
 
-  throw new Error("Unknown bookmark type");
+  throw new Error('Unknown bookmark type')
 }
 
 async function inferTagsFromImage(
@@ -154,28 +138,20 @@ async function inferTagsFromImage(
   const { asset, metadata } = await readAsset({
     userId: bookmark.userId,
     assetId: bookmark.asset.assetId,
-  });
-
-  if (!asset) {
-    throw new Error(
-      `[inference][${jobId}] AssetId ${bookmark.asset.assetId} for bookmark ${bookmark.id} not found`,
-    );
-  }
+  })
   if (metadata.contentType === ASSET_TYPES.IMAGE_GIF) {
-    logger.info(
-      `[inference][${jobId}] Skipping inference for bookmark with id "${bookmark.id}" because it's a GIF.`,
-    );
-    return null;
+    logger.info(`[inference][${jobId}] Skipping inference for bookmark with id "${bookmark.id}" because it's a GIF.`)
+    return null
   }
 
-  const base64 = asset.toString("base64");
-  addLogFields<"inferenceWorker.run">({
-    "inference.model": serverConfig.inference.imageModel,
-  });
+  const base64 = asset.toString('base64')
+  addLogFields<'inferenceWorker.run'>({
+    'inference.model': serverConfig.inference.imageModel,
+  })
   return inferenceClient.inferFromImage(
     buildImagePrompt(
       inferredTagLang,
-      await fetchCustomPrompts(bookmark.userId, "images"),
+      await fetchCustomPrompts(bookmark.userId, 'images'),
       tagStyle,
       curatedTags,
       potentialRelevantTags,
@@ -183,68 +159,49 @@ async function inferTagsFromImage(
     metadata.contentType,
     base64,
     { schema: openAIResponseSchema, abortSignal },
-  );
+  )
 }
 
-async function fetchCustomPrompts(
-  userId: string,
-  appliesTo: "text" | "images",
-) {
+async function fetchCustomPrompts(userId: string, appliesTo: 'text' | 'images') {
   const prompts = await db.query.customPrompts.findMany({
-    where: and(
-      eq(customPrompts.userId, userId),
-      inArray(customPrompts.appliesTo, ["all_tagging", appliesTo]),
-    ),
+    where: and(eq(customPrompts.userId, userId), inArray(customPrompts.appliesTo, ['all_tagging', appliesTo])),
     columns: {
       text: true,
     },
-  });
+  })
 
-  addLogFields<"inferenceWorker.run">({
-    "inference.prompt.custom_count": prompts.length,
-  });
+  addLogFields<'inferenceWorker.run'>({
+    'inference.prompt.custom_count': prompts.length,
+  })
 
-  let promptTexts = prompts.map((p) => p.text);
+  let promptTexts = prompts.map(p => p.text)
   if (containsTagsPlaceholder(prompts)) {
-    promptTexts = await replaceTagsPlaceholders(promptTexts, userId);
+    promptTexts = await replaceTagsPlaceholders(promptTexts, userId)
   }
 
-  return promptTexts;
+  return promptTexts
 }
 
-async function replaceTagsPlaceholders(
-  prompts: string[],
-  userId: string,
-): Promise<string[]> {
-  const api = await buildImpersonatingTRPCClient(userId);
-  const tags = (await api.tags.list({})).tags;
-  const tagsString = `[${tags.map((tag) => tag.name).join(", ")}]`;
+async function replaceTagsPlaceholders(prompts: string[], userId: string): Promise<string[]> {
+  const ctx = await buildImpersonatingAuthedContext(userId)
+  const tags = (await tagsService.list(ctx, {})).tags
+  const tagsString = `[${tags.map(tag => tag.name).join(', ')}]`
   const aiTagsString = `[${tags
-    .filter((tag) => (tag.numBookmarksByAttachedType.human ?? 0) === 0)
-    .map((tag) => tag.name)
-    .join(", ")}]`;
+    .filter(tag => (tag.numBookmarksByAttachedType.human ?? 0) === 0)
+    .map(tag => tag.name)
+    .join(', ')}]`
   const userTagsString = `[${tags
-    .filter((tag) => tag.numBookmarksByAttachedType.human ?? false)
-    .map((tag) => tag.name)
-    .join(", ")}]`;
+    .filter(tag => tag.numBookmarksByAttachedType.human ?? false)
+    .map(tag => tag.name)
+    .join(', ')}]`
 
-  return prompts.map((p) =>
-    p
-      .replaceAll("$tags", tagsString)
-      .replaceAll("$aiTags", aiTagsString)
-      .replaceAll("$userTags", userTagsString),
-  );
+  return prompts.map(p =>
+    p.replaceAll('$tags', tagsString).replaceAll('$aiTags', aiTagsString).replaceAll('$userTags', userTagsString),
+  )
 }
 
 function containsTagsPlaceholder(prompts: { text: string }[]): boolean {
-  return (
-    prompts.filter(
-      (p) =>
-        p.text.includes("$tags") ||
-        p.text.includes("$aiTags") ||
-        p.text.includes("$userTags"),
-    ).length > 0
-  );
+  return prompts.some(p => p.text.includes('$tags') || p.text.includes('$aiTags') || p.text.includes('$userTags'))
 }
 
 async function inferTagsFromPDF(
@@ -259,21 +216,21 @@ async function inferTagsFromPDF(
 ) {
   const prompt = await buildTextPrompt(
     inferredTagLang,
-    await fetchCustomPrompts(bookmark.userId, "text"),
+    await fetchCustomPrompts(bookmark.userId, 'text'),
     `Content: ${bookmark.asset.content}`,
     serverConfig.inference.contextLength,
     tagStyle,
     curatedTags,
     potentialRelevantTags,
-  );
-  addLogFields<"inferenceWorker.run">({
-    "inference.model": serverConfig.inference.textModel,
-    "inference.prompt.size": Buffer.byteLength(prompt, "utf8"),
-  });
+  )
+  addLogFields<'inferenceWorker.run'>({
+    'inference.model': serverConfig.inference.textModel,
+    'inference.prompt.size': Buffer.byteLength(prompt, 'utf8'),
+  })
   return inferenceClient.inferFromText(prompt, {
     schema: openAIResponseSchema,
     abortSignal,
-  });
+  })
 }
 
 async function inferTagsFromText(
@@ -285,24 +242,18 @@ async function inferTagsFromText(
   curatedTags?: string[],
   potentialRelevantTags?: string[],
 ) {
-  const prompt = await buildPrompt(
-    bookmark,
-    tagStyle,
-    inferredTagLang,
-    curatedTags,
-    potentialRelevantTags,
-  );
-  if (!prompt) {
-    return null;
+  const prompt = await buildPrompt(bookmark, tagStyle, inferredTagLang, curatedTags, potentialRelevantTags)
+  if (prompt === null || prompt.length === 0) {
+    return null
   }
-  addLogFields<"inferenceWorker.run">({
-    "inference.model": serverConfig.inference.textModel,
-    "inference.prompt.size": Buffer.byteLength(prompt, "utf8"),
-  });
-  return await inferenceClient.inferFromText(prompt, {
+  addLogFields<'inferenceWorker.run'>({
+    'inference.model': serverConfig.inference.textModel,
+    'inference.prompt.size': Buffer.byteLength(prompt, 'utf8'),
+  })
+  return inferenceClient.inferFromText(prompt, {
     schema: openAIResponseSchema,
     abortSignal,
-  });
+  })
 }
 
 async function inferTags(
@@ -316,24 +267,26 @@ async function inferTags(
   potentialRelevantTags?: string[],
 ) {
   setSpanAttributes({
-    "user.id": bookmark.userId,
-    "bookmark.id": bookmark.id,
-    "inference.type": "tagging",
-  });
-  addLogFields<"inferenceWorker.run">({
-    "user.id": bookmark.userId,
-    "bookmark.url": bookmark.link?.url,
-    "bookmark.domain": getBookmarkDomain(bookmark.link?.url),
-    "bookmark.content_type": bookmark.type,
-    "crawler.status_code": bookmark.link?.crawlStatusCode ?? undefined,
-    "inference.tagging.style": tagStyle,
-    "inference.tagging.lang": inferredTagLang,
-    "inference.tagging.num_potential_relevant_tags":
-      potentialRelevantTags?.length ?? 0,
-  });
+    'user.id': bookmark.userId,
+    'bookmark.id': bookmark.id,
+    'inference.type': 'tagging',
+  })
+  addLogFields<'inferenceWorker.run'>({
+    'user.id': bookmark.userId,
+    'bookmark.url': bookmark.link?.url,
+    'bookmark.domain': getBookmarkDomain(bookmark.link?.url),
+    'bookmark.content_type': bookmark.type,
+    'crawler.status_code': bookmark.link?.crawlStatusCode ?? undefined,
+    'inference.tagging.style': tagStyle,
+    'inference.tagging.lang': inferredTagLang,
+    'inference.tagging.num_potential_relevant_tags': potentialRelevantTags?.length ?? 0,
+  })
 
-  let response: InferenceResponse | null;
-  if (bookmark.link || bookmark.text) {
+  let response: InferenceResponse | null
+  if (
+    (bookmark.link !== null && bookmark.link !== undefined) ||
+    (bookmark.text !== null && bookmark.text !== undefined)
+  ) {
     response = await inferTagsFromText(
       bookmark,
       inferenceClient,
@@ -342,10 +295,10 @@ async function inferTags(
       inferredTagLang,
       curatedTags,
       potentialRelevantTags,
-    );
-  } else if (bookmark.asset) {
+    )
+  } else if (bookmark.asset !== null && bookmark.asset !== undefined) {
     switch (bookmark.asset.assetType) {
-      case "image":
+      case 'image':
         response = await inferTagsFromImage(
           jobId,
           bookmark,
@@ -355,9 +308,9 @@ async function inferTags(
           inferredTagLang,
           curatedTags,
           potentialRelevantTags,
-        );
-        break;
-      case "pdf":
+        )
+        break
+      case 'pdf':
         response = await inferTagsFromPDF(
           jobId,
           bookmark,
@@ -367,71 +320,65 @@ async function inferTags(
           inferredTagLang,
           curatedTags,
           potentialRelevantTags,
-        );
-        break;
+        )
+        break
       default:
-        throw new Error(`[inference][${jobId}] Unsupported bookmark type`);
+        throw new Error(`[inference][${jobId}] Unsupported bookmark type`)
     }
   } else {
-    throw new Error(`[inference][${jobId}] Unsupported bookmark type`);
+    throw new Error(`[inference][${jobId}] Unsupported bookmark type`)
   }
 
   if (!response) {
     // Skipped due to missing content or prompt; propagate skip
-    return null;
+    return null
   }
 
   try {
-    let tags = openAIResponseSchema.parse(
-      parseJsonFromLLMResponse(response.response),
-    ).tags;
+    let tags = openAIResponseSchema.parse(parseJsonFromLLMResponse(response.response)).tags
     logger.info(
-      `[inference][${jobId}] Inferring tag for bookmark "${bookmark.id}" used ${response.totalTokens} tokens and inferred: ${tags}`,
-    );
+      `[inference][${jobId}] Inferring tag for bookmark "${bookmark.id}" used ${response.totalTokens} tokens and inferred: ${tags.join(', ')}`,
+    )
 
     // Sometimes the tags contain the hashtag symbol, let's strip them out if they do.
     // Additionally, trim the tags to prevent whitespaces at the beginning/the end of the tag.
-    tags = tags.map((t) => {
-      let tag = t;
-      if (tag.startsWith("#")) {
-        tag = t.slice(1);
+    tags = tags.map(t => {
+      let tag = t
+      if (tag.startsWith('#')) {
+        tag = t.slice(1)
       }
-      return tag.trim();
-    });
-    addLogFields<"inferenceWorker.run">({
-      "inference.tagging.num_generated_tags": tags.length,
-      "inference.total_tokens": response.totalTokens,
-    });
+      return tag.trim()
+    })
+    addLogFields<'inferenceWorker.run'>({
+      'inference.tagging.num_generated_tags': tags.length,
+      'inference.total_tokens': response.totalTokens,
+    })
 
-    return tags;
+    return tags
   } catch (e) {
-    const responseSneak = response.response.substring(0, 20);
+    const responseSneak = response.response.substring(0, 20)
     throw new Error(
       `[inference][${jobId}] The model ignored our prompt and didn't respond with the expected JSON: ${JSON.stringify(e)}. Here's a sneak peak from the response: ${responseSneak}`,
-    );
+    )
   }
 }
 
-async function connectTags(
-  bookmarkId: string,
-  inferredTags: string[],
-  userId: string,
-) {
-  if (inferredTags.length == 0) {
-    return;
+async function connectTags(bookmarkId: string, inferredTags: string[], userId: string) {
+  if (inferredTags.length === 0) {
+    return
   }
 
   // This transaction reads before writing, so reserve the writer slot before
   // taking a WAL snapshot that another connection could invalidate.
-  const res = await db.transaction(
-    (tx) => {
+  const res = db.transaction(
+    tx => {
       // Attempt to match exiting tags with the new ones
       const { matchedTagIds, notFoundTagNames } = (() => {
-        const { normalizeTag } = tagNormalizer();
-        const normalizedInferredTags = inferredTags.map((t) => ({
+        const { normalizeTag } = tagNormalizer()
+        const normalizedInferredTags = inferredTags.map(t => ({
           originalTag: t,
           normalizedTag: normalizeTag(t),
-        }));
+        }))
 
         const matchedTags = tx.query.bookmarkTags
           .findMany({
@@ -439,32 +386,27 @@ async function connectTags(
               eq(bookmarkTags.userId, userId),
               inArray(
                 bookmarkTags.normalizedName,
-                normalizedInferredTags.map((t) => t.normalizedTag),
+                normalizedInferredTags.map(t => t.normalizedTag),
               ),
             ),
           })
-          .sync();
+          .sync()
 
-        const matchedTagIds = matchedTags.map((r) => r.id);
+        const matchedTagIds = matchedTags.map(r => r.id)
         const notFoundTagNames = normalizedInferredTags
-          .filter(
-            (t) =>
-              !matchedTags.some(
-                (mt) => normalizeTag(mt.name) === t.normalizedTag,
-              ),
-          )
-          .map((t) => t.originalTag);
+          .filter(t => !matchedTags.some(mt => normalizeTag(mt.name) === t.normalizedTag))
+          .map(t => t.originalTag)
 
-        return { matchedTagIds, notFoundTagNames };
-      })();
+        return { matchedTagIds, notFoundTagNames }
+      })()
 
       // Create tags that didn't exist previously
-      let newTagIds: string[] = [];
+      let newTagIds: string[] = []
       if (notFoundTagNames.length > 0) {
         newTagIds = tx
           .insert(bookmarkTags)
           .values(
-            notFoundTagNames.map((t) => ({
+            notFoundTagNames.map(t => ({
               name: t,
               userId,
             })),
@@ -472,79 +414,73 @@ async function connectTags(
           .onConflictDoNothing()
           .returning()
           .all()
-          .map((t) => t.id);
+          .map(t => t.id)
       }
 
       // Delete old AI tags
       const detachedTags = tx
         .delete(tagsOnBookmarks)
-        .where(
-          and(
-            eq(tagsOnBookmarks.attachedBy, "ai"),
-            eq(tagsOnBookmarks.bookmarkId, bookmarkId),
-          ),
-        )
+        .where(and(eq(tagsOnBookmarks.attachedBy, 'ai'), eq(tagsOnBookmarks.bookmarkId, bookmarkId)))
         .returning()
-        .all();
+        .all()
 
-      const allTagIds = new Set([...matchedTagIds, ...newTagIds]);
+      const allTagIds = new Set([...matchedTagIds, ...newTagIds])
 
       // Attach new ones
-      let attachedTags: { tagId: string; bookmarkId: string }[] = [];
+      let attachedTags: { tagId: string; bookmarkId: string }[] = []
       if (allTagIds.size > 0) {
         attachedTags = tx
           .insert(tagsOnBookmarks)
           .values(
-            [...allTagIds].map((tagId) => ({
+            [...allTagIds].map(tagId => ({
               tagId,
               bookmarkId,
-              attachedBy: "ai" as const,
+              attachedBy: 'ai' as const,
             })),
           )
           .onConflictDoNothing()
           .returning()
-          .all();
+          .all()
       }
 
-      return { detachedTags, attachedTags };
+      return { detachedTags, attachedTags }
     },
-    { behavior: "immediate" },
-  );
+    { behavior: 'immediate' },
+  )
 
   await RuleEngine.triggerOnEvent(userId, bookmarkId, [
-    ...res.detachedTags.map((t) => ({
-      type: "tagRemoved" as const,
+    ...res.detachedTags.map(t => ({
+      type: 'tagRemoved' as const,
       tagId: t.tagId,
     })),
-    ...res.attachedTags.map((t) => ({
-      type: "tagAdded" as const,
+    ...res.attachedTags.map(t => ({
+      type: 'tagAdded' as const,
       tagId: t.tagId,
     })),
-  ]);
+  ])
 }
 
 async function fetchBookmark(linkId: string) {
-  return await db.query.bookmarks.findFirst({
+  return db.query.bookmarks.findFirst({
     where: eq(bookmarks.id, linkId),
     with: {
       link: true,
       text: true,
       asset: true,
     },
-  });
+  })
 }
 
 // Matches the rankingScoreThreshold the vector store applies in findSimilar, so
 // the search({vector}) path returns comparably relevant neighbors.
-const RELEVANT_TAG_SCORE_THRESHOLD = 0.75;
+const RELEVANT_TAG_SCORE_THRESHOLD = 0.75
 
 /**
  * Finds potentially relevant tags for the passed bookmarkId by finding similar
  * bookmarks and fetching their tags.
  *
  * When a freshly generated `embedding` is supplied, similarity is resolved via
- * search({vector}) — which does not require the bookmark to be indexed yet — so
- * tagging does not have to wait for the (slow) vector index build. Otherwise it
+ * search({vector}) without waiting for the vector index build. Otherwise it
  * falls back to findSimilar({id}), which requires the bookmark to already be
  * indexed (e.g. a manual re-tag).
  */
@@ -554,9 +490,9 @@ async function getPotentiallyRelevantTags(
   userId: string,
   embedding?: number[],
 ): Promise<string[] | null> {
-  const client = await getVectorStoreClient();
+  const client = await getVectorStoreClient()
   if (!client) {
-    return null;
+    return null
   }
   const similarBookmarkIds =
     embedding && embedding.length > 0
@@ -569,10 +505,10 @@ async function getPotentiallyRelevantTags(
             userId,
             rankingScoreThreshold: RELEVANT_TAG_SCORE_THRESHOLD,
           })
-          .then((r) =>
+          .then(r =>
             r.hits
-              .filter((h) => h.id !== bookmarkId)
-              .map((h) => h.id)
+              .filter(h => h.id !== bookmarkId)
+              .map(h => h.id)
               .slice(0, 10),
           )
       : await client
@@ -581,10 +517,10 @@ async function getPotentiallyRelevantTags(
             limit: 10,
             userId,
           })
-          .then((r) => r.hits.map((r) => r.id));
+          .then(r => r.hits.map(r => r.id))
 
   if (similarBookmarkIds.length === 0) {
-    return null;
+    return null
   }
 
   const tags = await db
@@ -592,32 +528,29 @@ async function getPotentiallyRelevantTags(
     .from(bookmarkTags)
     .leftJoin(tagsOnBookmarks, eq(bookmarkTags.id, tagsOnBookmarks.tagId))
     .where(inArray(tagsOnBookmarks.bookmarkId, similarBookmarkIds))
-    .limit(100);
+    .limit(100)
 
   // Let's try to use shorter tags first
-  tags.sort((a, b) => a.name.length - b.name.length);
+  tags.sort((a, b) => a.name.length - b.name.length)
 
-  const toKeep = [];
-  let lengthSoFar = 0;
+  const toKeep = []
+  let lengthSoFar = 0
   for (const tag of tags) {
     // Account for the ", " separator between tags in the joined prompt output
-    const separatorLen = toKeep.length > 0 ? 2 : 0;
+    const separatorLen = toKeep.length > 0 ? 2 : 0
 
-    if (
-      lengthSoFar + separatorLen + tag.name.length >
-      RELEVANT_TAG_TRUNCATE_LENGTH
-    ) {
-      break;
+    if (lengthSoFar + separatorLen + tag.name.length > RELEVANT_TAG_TRUNCATE_LENGTH) {
+      break
     }
-    toKeep.push(tag.name);
-    lengthSoFar += tag.name.length;
+    toKeep.push(tag.name)
+    lengthSoFar += tag.name.length
   }
 
   logger.debug(
-    `[inference][${jobId}] Will use ${toKeep.length} potential tags (out of ${tags.length}, across ${similarBookmarkIds.length} bookmarks) for the bookmark with id ${bookmarkId}: ${toKeep.join(", ")}`,
-  );
+    `[inference][${jobId}] Will use ${toKeep.length} potential tags (out of ${tags.length}, across ${similarBookmarkIds.length} bookmarks) for the bookmark with id ${bookmarkId}: ${toKeep.join(', ')}`,
+  )
 
-  return [...toKeep];
+  return [...toKeep]
 }
 
 export async function runTagging(
@@ -628,15 +561,13 @@ export async function runTagging(
   if (!serverConfig.inference.enableAutoTagging) {
     logger.debug(
       `[inference][${job.id}] Skipping tagging job for bookmark with id "${bookmarkId}" because it's disabled in the config.`,
-    );
-    return;
+    )
+    return
   }
-  const jobId = job.id;
-  const bookmark = await fetchBookmark(bookmarkId);
+  const jobId = job.id
+  const bookmark = await fetchBookmark(bookmarkId)
   if (!bookmark) {
-    throw new Error(
-      `[inference][${jobId}] bookmark with id ${bookmarkId} was not found`,
-    );
+    throw new Error(`[inference][${jobId}] bookmark with id ${bookmarkId} was not found`)
   }
 
   // Check user-level preference
@@ -648,85 +579,68 @@ export async function runTagging(
       curatedTagIds: true,
       inferredTagLang: true,
     },
-  });
+  })
 
   if (userSettings?.autoTaggingEnabled === false) {
     logger.debug(
       `[inference][${jobId}] Skipping tagging job for bookmark with id "${bookmarkId}" because user has disabled auto-tagging.`,
-    );
-    return;
+    )
+    return
   }
 
   // Resolve curated tag names if configured
-  let curatedTagNames: string[] | undefined;
-  let potentialRelevantTags: string[] | undefined = undefined;
+  let curatedTagNames: string[] | undefined
+  let potentialRelevantTags: string[] | undefined = undefined
   if (userSettings?.curatedTagIds && userSettings.curatedTagIds.length > 0) {
     const tags = await db.query.bookmarkTags.findMany({
-      where: and(
-        eq(bookmarkTags.userId, bookmark.userId),
-        inArray(bookmarkTags.id, userSettings.curatedTagIds),
-      ),
+      where: and(eq(bookmarkTags.userId, bookmark.userId), inArray(bookmarkTags.id, userSettings.curatedTagIds)),
       columns: { name: true },
-    });
-    curatedTagNames = tags.map((t) => t.name);
+    })
+    curatedTagNames = tags.map(t => t.name)
   } else {
     // If no curated tags are configured, try to find some potentially relevant tags
     try {
       potentialRelevantTags =
-        (await getPotentiallyRelevantTags(
-          jobId,
-          bookmarkId,
-          bookmark.userId,
-          job.data.embedding,
-        )) ?? undefined;
+        (await getPotentiallyRelevantTags(jobId, bookmarkId, bookmark.userId, job.data.embedding)) ?? undefined
     } catch (e) {
       logger.error(
-        `[inference][${jobId}] Failed to find potentially relevant tags: ${e}`,
-      );
+        `[inference][${jobId}] Failed to find potentially relevant tags: ${e instanceof Error ? e.message : String(e)}`,
+      )
     }
   }
 
-  logger.info(
-    `[inference][${jobId}] Starting an inference job for bookmark with id "${bookmark.id}"`,
-  );
+  logger.info(`[inference][${jobId}] Starting an inference job for bookmark with id "${bookmark.id}"`)
 
   const tags = await inferTags(
     jobId,
     bookmark,
     inferenceClient,
     job.abortSignal,
-    userSettings?.tagStyle ?? "as-generated",
+    userSettings?.tagStyle ?? 'as-generated',
     userSettings?.inferredTagLang ?? serverConfig.inference.inferredTagLang,
     curatedTagNames,
     potentialRelevantTags,
-  );
+  )
 
   if (tags === null) {
-    logger.info(
-      `[inference][${jobId}] Skipping tagging for bookmark "${bookmark.id}" due to missing content.`,
-    );
-    return;
+    logger.info(`[inference][${jobId}] Skipping tagging for bookmark "${bookmark.id}" due to missing content.`)
+    return
   }
 
-  await connectTags(bookmarkId, tags, bookmark.userId);
+  await connectTags(bookmarkId, tags, bookmark.userId)
 
   // Propagate priority to child jobs
   const enqueueOpts: EnqueueOptions = {
     priority: job.priority,
     groupId: bookmark.userId,
-  };
+  }
 
   // Trigger a webhook
   {
-    const webhookService = new WebhooksService(db);
-    await webhookService.triggerWebhook(
-      bookmarkId,
-      "ai tagged",
-      bookmark.userId,
-      enqueueOpts,
-    );
+    const webhookService = new WebhooksService(db)
+    await webhookService.triggerWebhook(bookmarkId, 'ai tagged', bookmark.userId, enqueueOpts)
   }
 
   // Update the search index
-  await triggerSearchReindex(bookmarkId, enqueueOpts);
+  await triggerSearchReindex(bookmarkId, enqueueOpts)
 }

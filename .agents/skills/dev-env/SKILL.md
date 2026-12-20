@@ -1,77 +1,74 @@
 ---
 name: dev-env
-description: Run the Karakeep dev environment (web + workers) inside a git worktree and log in as a seeded user. Use when asked to start/run the app, verify a change in the browser, take a screenshot of the web UI, or when the dev server fails to boot (port conflicts, login redirects to another worktree, stale migrations, EMFILE watcher loops, tsx EPERM).
+description: Run the LiteKeep dev environment (workers, server, and web) inside a git worktree and log in as a seeded user. Use when asked to start/run the app, verify a change in the browser, take a screenshot of the web UI, or when the dev server fails to boot.
 ---
 
-# Running the Karakeep dev env in a worktree
+# Running the LiteKeep dev env in a worktree
 
-Many worktrees run on this machine at the same time, often each with its own dev server. `pnpm dev:worktree` (`scripts/dev-worktree.sh`) handles the resulting conflicts. Use it rather than `pnpm web` / `pnpm workers`.
+Many worktrees can run concurrently on the same machine. `devenv shell -- pnpm dev:worktree` (`scripts/dev-worktree.sh`) picks conflict-free ports and isolates state per worktree.
 
 ## 1. Start it
 
-Run from the worktree root, in the background (it doesn't return until stopped):
+Run from the worktree root in the background:
 
 ```sh
 # run_in_background: true
-pnpm dev:worktree >| $TMPDIR/karakeep-$(basename $PWD)-dev.out 2>&1
+devenv shell -- pnpm dev:worktree >| $TMPDIR/litekeep-$(basename $PWD)-dev.out 2>&1
 ```
 
-Then wait for it to report readiness:
+Wait for readiness:
 
 ```sh
-for i in $(seq 1 150); do grep -qE "is ready|exited|didn't become" $TMPDIR/karakeep-$(basename $PWD)-dev.out && break; sleep 2; done; tail -20 $TMPDIR/karakeep-$(basename $PWD)-dev.out
+for i in $(seq 1 60); do grep -qE "is ready|exited|didn't become" $TMPDIR/litekeep-$(basename $PWD)-dev.out && break; sleep 2; done; tail -20 $TMPDIR/litekeep-$(basename $PWD)-dev.out
 ```
 
-The script:
+What `scripts/dev-worktree.sh` does:
 
-1. Sets up only the pieces that are missing: runs `pnpm install`, writes `.env` (random `NEXTAUTH_SECRET`, absolute `DATA_DIR`), symlinks `.env` into `apps/web`, `apps/workers` and `packages/db`, and applies the seed snapshot into `data/`.
-2. Migrates the main DB and the queue DB. The seed snapshot is older than HEAD, so this always runs.
-3. Picks the first free port in 3100–3199 and sets `NEXTAUTH_URL` to match.
-4. Starts the workers, then `next dev` with `WATCHPACK_POLLING=true`, and waits until `/signin` returns 200.
-5. Prints the URL, the seed users, and the log paths (`$TMPDIR/karakeep-dev-<worktree>/{web,workers}.log`).
+1. Sets up missing pieces: runs `pnpm install` if needed, generates a random `BETTER_AUTH_SECRET` and absolute `DATA_DIR` in `.env`, symlinks `.env` into `apps/server`, `apps/web`, `apps/workers`, and `packages/db`, and extracts the latest seed snapshot into `data/`.
+2. Runs main DB (`packages/db/migrate.ts`) and queue DB (`apps/workers/scripts/migrateQueue.ts`) migrations.
+3. Picks a free web port in `3100-3199` (`WEB_PORT` / `PORT`) and backend port in `4100-4199` (`BACKEND_PORT`), exporting `PUBLIC_URL="http://$DEV_HOST:$WEB_PORT"`.
+4. Starts `apps/workers`, `apps/server`, and Vite (`apps/web`, proxying `/api` and `/.well-known` to `BACKEND_PORT`), waiting until `/api/health` and `/` both return 200.
+5. Prints the URL, seeded accounts, and log paths (`$TMPDIR/litekeep-dev-<worktree>/{server,web,workers}.log`).
 
-Overrides: `PORT=3105`, `DEV_HOST=<host>` (see step 3), and `WATCHPACK_POLLING=false`. `pnpm dev:worktree setup` does steps 1–2 without starting anything.
+Overrides: `WEB_PORT=3105` (or `PORT=3105`), `BACKEND_PORT=4105`, `DEV_HOST=<host>`. `pnpm dev:worktree setup` runs setup and migrations only.
 
-Web changes hot-reload. Worker changes don't: restart the script.
+Web changes hot-reload through Vite; server and worker changes require restarting the script.
 
 ## 2. Stop it
 
-Stop the background task (TaskStop). The script stops both services on exit. Don't touch processes from other worktrees; to check which worktree owns a process, run `lsof -a -p <pid> -d cwd`.
+Stop the background task cleanly so its `EXIT` trap terminates `server`, `web`, and `workers`. Never kill processes owned by other worktrees; inspect ownership with `lsof -a -p <pid> -d cwd`.
 
 ## 3. Log in
 
-Seed users (all share the password `test1234`):
+Seed users (password: `test1234`):
 
 | Email | Role | Data |
 | --- | --- | --- |
 | `test1@example.com` | admin | 24 bookmarks (links, notes, an image, a PDF), highlights, rules, prompts, a feed, a webhook; shares "Reading Queue" |
-| `test2@example.com` | user | 7 bookmarks (incl. an import session), editor on test1's "Reading Queue" |
+| `test2@example.com` | user | 7 bookmarks (including an import session), editor on test1's "Reading Queue" |
 | `test3@example.com` | user | empty, with a pending invite to "Reading Queue" |
 
-Login flow with any browser automation tool:
+Login flow:
 
-1. Navigate to `http://localhost:$PORT/signin`.
-2. Type the email into `input[type='email']` and the password into `input[type='password']`, then press Enter.
-3. Wait for the URL to contain `/dashboard` and the page to show `Seed snapshot bookmark`.
+1. Navigate to `http://localhost:$WEB_PORT/signin`.
+2. Enter email into `input[type='email']` and password into `input[type='password']`, then submit.
+3. Wait for navigation to `/dashboard/bookmarks` and seeded bookmarks to appear.
 
-Browser gotchas:
+Browser notes:
 
-- **The browser must use the host in `NEXTAUTH_URL`.** If your browser tool reaches the app through something other than `localhost`, such as a LAN IP like `http://10.0.10.13:3100`, restart with `DEV_HOST=<that host>`. Otherwise sign-in goes to the wrong place, and Next blocks HMR and fonts for that origin. The same applies to `127.0.0.1`.
-- **Cookies are per host, not per port.** Worktrees share cookies. With the per-worktree random secret, another worktree's session cookie is rejected: you land on `/signin`, and the web log shows `JWT_SESSION_ERROR` until you log in. That's expected. If `.env` has a shared secret such as `test1234`, another worktree's session is valid on yours, so open `/logout` first.
-- The dashboard's accessibility tree is large. If your screenshot tool returns it with the image, save the snapshot to a file and read only the PNG.
+- Always open the exact host in `PUBLIC_URL` (`localhost` by default, or pass `DEV_HOST=<host>` when using a LAN IP or `127.0.0.1`).
+- Cookies are shared across ports on the same host, so another worktree's cookie will be rejected by this worktree's random `BETTER_AUTH_SECRET` until you sign in again.
 
-## 4. Not running in dev
+## 4. Optional services not started by default
 
-- **Meilisearch**: without `MEILI_ADDR`, search is disabled. Start it with `docker run -p 7700:7700 getmeili/meilisearch:v1.55.0` and set `MEILI_ADDR=http://127.0.0.1:7700` only if you need search. Port 7700 may already belong to another worktree's container.
-- **Crawling**: the workers run in "browserless mode" with no `BROWSER_WEB_URL`. The seed data is already crawled, so this only matters for newly added links.
-- **Inference**: no `OPENAI_API_KEY`, so no auto-tagging.
+- **Meilisearch**: start externally and set `MEILI_ADDR` if full-text or vector search testing is needed.
+- **Chrome**: workers run without `BROWSER_WEB_URL` unless set in `.env`.
+- **Inference**: set `OPENAI_API_KEY` or `OLLAMA_BASE_URL` in `.env` if testing AI tagging/summarization.
 
 ## 5. Troubleshooting and running pieces by hand
 
-- **`listen EPERM ... tsx-*/*.pipe`**: the bare `tsx` CLI opens an IPC socket that the Claude Code sandbox blocks. Run the file through node's loader instead, e.g. `(cd packages/db && node --import tsx migrate.ts)`. The repo's package scripts (`pnpm db:migrate`, `pnpm seed:apply`, …) already do this.
-- **`EMFILE: too many open files, watch`**: native file watching is blocked in the sandbox. For `next dev` this shows up as `.next/dev` "was deleted" and endless restarts; keep `WATCHPACK_POLLING=true`. `pnpm workers` (`node --watch`) fails the same way; use `pnpm dev:worktree`, which runs the workers without watching.
-- **A stray `packages/db/db.db`**: migrations ran with an empty `DATA_DIR`. Scripts must `import "dotenv/config"` before `@karakeep/shared/config`, which parses `process.env` at import time. Delete the stray file and re-run.
-- **Jobs never run / queue errors**: `queue.db` needs `pnpm db:migrate:queue` (or `(cd apps/workers && node --import tsx scripts/migrateQueue.ts)`). The workers also migrate it on startup; the web app never does.
-- **Reset the data**: stop the script, then run `(cd tools/seed-snapshot && node --import tsx src/apply.ts --force)`.
-- **Never copy `.env` or `data/` from the main checkout**: the seed gives every worktree the same known state.
-- **`$TMPDIR` is shared by all agent sessions**: generic names like `web.log` collide with other worktrees, and zsh `noclobber` refuses to overwrite them. Put the worktree name in log file names and use `>|`.
+- **Use `devenv shell --` for Node/pnpm commands** and `node --import tsx` instead of bare `tsx` CLI when running scripts directly.
+- **Stray `packages/db/db.db`**: happens when migrations run with empty `DATA_DIR`. Ensure scripts load `dotenv/config` before importing `@liteuni/litekeep-shared/config`, delete the stray file, and re-run migrations.
+- **Queue errors**: run `pnpm db:migrate:queue` (or `cd apps/workers && node --import tsx scripts/migrateQueue.ts`).
+- **Reset seed data**: stop the script and run `cd tools/seed-snapshot && node --import tsx src/apply.ts --force`.
+- **Separate `$TMPDIR` logs per worktree**: include the worktree name in output paths and redirect with `>|` when `noclobber` is set.

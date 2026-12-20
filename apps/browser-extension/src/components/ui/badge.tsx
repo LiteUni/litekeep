@@ -1,38 +1,38 @@
-import type { VariantProps } from "class-variance-authority";
-import * as React from "react";
-import { cva } from "class-variance-authority";
+import type { ComponentProps } from '@solidjs/web'
+import { merge, omit } from 'solid-js'
+import { cn } from '../../lib/cn'
 
-import { cn } from "../../utils/css";
+type BadgeVariant = 'default' | 'secondary' | 'outline' | 'destructive'
 
-const badgeVariants = cva(
-  "inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold transition-colors focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2",
-  {
-    variants: {
-      variant: {
-        default:
-          "border-transparent bg-primary text-primary-foreground hover:bg-primary/80",
-        secondary:
-          "border-transparent bg-secondary text-secondary-foreground hover:bg-secondary/80",
-        destructive:
-          "border-transparent bg-destructive text-destructive-foreground hover:bg-destructive/80",
-        outline: "text-foreground",
-      },
-    },
-    defaultVariants: {
-      variant: "default",
-    },
-  },
-);
-
-export interface BadgeProps
-  extends
-    React.HTMLAttributes<HTMLDivElement>,
-    VariantProps<typeof badgeVariants> {}
-
-function Badge({ className, variant, ...props }: BadgeProps) {
-  return (
-    <div className={cn(badgeVariants({ variant }), className)} {...props} />
-  );
+export interface BadgeProps extends ComponentProps<'span'> {
+  variant?: BadgeVariant
 }
 
-export { Badge, badgeVariants };
+const variantClasses: Record<BadgeVariant, string> = {
+  default: 'bg-[var(--primary)] text-[var(--primary-fg)]',
+  secondary: 'bg-[var(--bg-subtle)] text-[var(--fg)] border border-[var(--border)]',
+  outline: 'border border-[var(--border-strong)] text-[var(--fg)]',
+  destructive: 'bg-[var(--destructive)] text-[var(--destructive-fg)]',
+}
+
+/**
+ * Compact status or label pill
+ */
+export function Badge(rawProps: BadgeProps) {
+  const defaults: { variant: BadgeVariant } = { variant: 'secondary' }
+  const props = merge(defaults, rawProps)
+  const rest = omit(props, 'variant', 'class', 'children')
+
+  return (
+    <span
+      {...rest}
+      class={cn(
+        'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium leading-4',
+        variantClasses[props.variant],
+        props.class,
+      )}
+    >
+      {props.children}
+    </span>
+  )
+}

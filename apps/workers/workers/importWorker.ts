@@ -1,80 +1,66 @@
-import { TRPCError } from "@trpc/server";
+import type { AuthedContext } from '@liteuni/litekeep-core'
 import {
-  and,
-  count,
-  eq,
-  gt,
-  inArray,
-  isNotNull,
-  isNull,
-  lt,
-  or,
-} from "drizzle-orm";
-import { Counter, Gauge, Histogram } from "prom-client";
-
-import { db } from "@karakeep/db";
-import {
-  bookmarkLinks,
-  bookmarks,
-  importSessions,
-  importStagingBookmarks,
-} from "@karakeep/db/schema";
-import { addLogFields, withEventLog } from "@karakeep/shared-server";
-import logger, { throttledLogger } from "@karakeep/shared/logger";
-import {
-  BookmarkTypes,
-  MAX_BOOKMARK_TITLE_LENGTH,
-} from "@karakeep/shared/types/bookmarks";
-import { ImportSessionsService } from "@karakeep/trpc/models/importSessions.service";
-
-import { registry } from "../metrics";
-import { buildImpersonatingTRPCClient } from "../trpc";
-import { selectNextImportBatch } from "./importBatchSelection";
+  addLogFields,
+  bookmarksService,
+  buildImpersonatingAuthedContext,
+  ImportSessionsService,
+  isAppError,
+  listsService,
+  withEventLog,
+} from '@liteuni/litekeep-core'
+import { db } from '@liteuni/litekeep-db'
+import { bookmarkLinks, bookmarks, importSessions, importStagingBookmarks } from '@liteuni/litekeep-db/schema'
+import logger, { throttledLogger } from '@liteuni/litekeep-shared/logger'
+import { BookmarkTypes, MAX_BOOKMARK_TITLE_LENGTH } from '@liteuni/litekeep-shared/schemas/bookmarks'
+import { Counter, Gauge, Histogram } from '@prometheus-io/client'
+import { and, count, eq, gt, inArray, isNotNull, isNull, lt, or } from 'drizzle-orm'
+import { registry } from '../metrics'
+import { selectNextImportBatch } from './importBatchSelection'
 
 // Prometheus metrics
 const importStagingProcessedCounter = new Counter({
-  name: "karakeep_import_staging_processed_total",
-  help: "Total number of staged items processed",
-  labelNames: ["result"],
+  name: 'litekeep_import_staging_processed_total',
+  help: 'Total number of staged items processed',
+  labelNames: ['result'],
   registers: [registry],
-});
+})
 
 const importStagingStaleResetCounter = new Counter({
-  name: "karakeep_import_staging_stale_reset_total",
-  help: "Total number of stale processing items reset to pending",
+  name: 'litekeep_import_staging_stale_reset_total',
+  help: 'Total number of stale processing items reset to pending',
   registers: [registry],
-});
+})
 
 const importStagingInFlightGauge = new Gauge({
-  name: "karakeep_import_staging_in_flight",
-  help: "Current number of in-flight items (processing + recently completed)",
+  name: 'litekeep_import_staging_in_flight',
+  help: 'Current number of in-flight items (processing + recently completed)',
   registers: [registry],
-});
+})
 
 const importSessionsGauge = new Gauge({
-  name: "karakeep_import_sessions_active",
-  help: "Number of active import sessions by status",
-  labelNames: ["status"],
+  name: 'litekeep_import_sessions_active',
+  help: 'Number of active import sessions by status',
+  labelNames: ['status'],
   registers: [registry],
-});
+})
 
 const importStagingPendingGauge = new Gauge({
-  name: "karakeep_import_staging_pending_total",
-  help: "Total number of pending items in staging table",
+  name: 'litekeep_import_staging_pending_total',
+  help: 'Total number of pending items in staging table',
   registers: [registry],
-});
+})
 
 const importBatchDurationHistogram = new Histogram({
-  name: "karakeep_import_batch_duration_seconds",
-  help: "Time taken to process a batch of staged items",
+  name: 'litekeep_import_batch_duration_seconds',
+  help: 'Time taken to process a batch of staged items',
   buckets: [0.1, 0.5, 1, 2, 5, 10, 30],
   registers: [registry],
-});
+})
 
-const backpressureLogger = throttledLogger(60_000);
+const backpressureLogger = throttledLogger(60_000)
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+async function sleep(ms: number): Promise<void> {
+  return new Promise(resolve => setTimeout(resolve, ms))
 }
 
 /**
@@ -82,184 +68,161 @@ function sleep(ms: number): Promise<void> {
  * Avoids leaking internal details like database errors, stack traces, or file paths.
  */
 function getSafeErrorMessage(error: unknown): string {
-  // TRPCError client errors are designed to be user-facing
-  if (error instanceof TRPCError && error.code !== "INTERNAL_SERVER_ERROR") {
-    return error.message;
+  // AppError client errors are designed to be user-facing
+  if (isAppError(error) && error.code !== 'INTERNAL_SERVER_ERROR') {
+    return error.message
   }
 
   // Known safe validation errors thrown within the import worker
   if (error instanceof Error) {
-    const safeMessages = [
-      "URL is required for link bookmarks",
-      "Content is required for text bookmarks",
-    ];
+    const safeMessages = ['URL is required for link bookmarks', 'Content is required for text bookmarks']
     if (safeMessages.includes(error.message)) {
-      return error.message;
+      return error.message
     }
   }
 
-  return "An unexpected error occurred while processing the bookmark";
+  return 'An unexpected error occurred while processing the bookmark'
 }
 
 export class ImportWorker {
-  private running = false;
-  private pollIntervalMs = 5000;
+  private running = false
+  private pollIntervalMs = 5000
 
-  // Backpressure settings
-  private maxInFlight = 50;
-  private batchSize = 10;
-  private staleThresholdMs = 60 * 60 * 1000; // 1 hour
-  private archiveIntervalMs = 60 * 60 * 1000; // 1 hour
-  private archiveAfterMs = 30 * 24 * 60 * 60 * 1000; // 30 days
-  private lastArchiveSweepAt = 0;
+  /** Backpressure settings */
+  private maxInFlight = 50
+  private batchSize = 10
+  private staleThresholdMs = 60 * 60 * 1000 // 1 hour
+  private archiveIntervalMs = 60 * 60 * 1000 // 1 hour
+  private archiveAfterMs = 30 * 24 * 60 * 60 * 1000 // 30 days
+  private lastArchiveSweepAt = 0
 
   async start() {
-    this.running = true;
-    let iterationCount = 0;
+    this.running = true
+    let iterationCount = 0
 
-    logger.info("[import] Starting import polling worker");
+    logger.info('[import] Starting import polling worker')
 
     while (this.running) {
       try {
         if (Date.now() - this.lastArchiveSweepAt >= this.archiveIntervalMs) {
-          this.lastArchiveSweepAt = Date.now();
+          this.lastArchiveSweepAt = Date.now()
           try {
-            await this.archiveCompletedSessions();
+            await this.archiveCompletedSessions()
           } catch (error) {
-            logger.error(
-              `[import] Error archiving completed sessions: ${error}`,
-            );
+            logger.error(`[import] Error archiving completed sessions: ${getSafeErrorMessage(error)}`)
           }
         }
 
         // Periodically reset stale processing items (every 60 iterations ~= 1 min)
         if (iterationCount % 60 === 0) {
-          await this.resetStaleProcessingItems();
+          await this.resetStaleProcessingItems()
         }
-        iterationCount++;
+        iterationCount++
 
         // Check if any processing items have completed downstream work
-        await this.checkAndCompleteProcessingItems();
+        await this.checkAndCompleteProcessingItems()
 
-        const processed = await this.processBatch();
+        const processed = await this.processBatch()
         if (processed === 0) {
-          await this.checkAndCompleteIdleSessions();
-          await this.updateGauges();
+          await this.checkAndCompleteIdleSessions()
+          await this.updateGauges()
           // Nothing to do, wait before polling again
-          await sleep(this.pollIntervalMs);
+          await sleep(this.pollIntervalMs)
         } else {
-          await this.updateGauges();
+          await this.updateGauges()
         }
       } catch (error) {
-        logger.error(`[import] Error in polling loop: ${error}`);
-        await sleep(this.pollIntervalMs);
+        logger.error(`[import] Error in polling loop: ${getSafeErrorMessage(error)}`)
+        await sleep(this.pollIntervalMs)
       }
     }
   }
 
   stop() {
-    logger.info("[import] Stopping import polling worker");
-    this.running = false;
+    logger.info('[import] Stopping import polling worker')
+    this.running = false
   }
 
   private async archiveCompletedSessions(): Promise<void> {
-    const cutoff = new Date(Date.now() - this.archiveAfterMs);
-    const archivedCount = await new ImportSessionsService(
-      db,
-    ).archiveCompletedSystem(cutoff);
+    const cutoff = new Date(Date.now() - this.archiveAfterMs)
+    const archivedCount = await new ImportSessionsService(db).archiveCompletedSystem(cutoff)
 
     if (archivedCount > 0) {
-      logger.info(
-        `[import] Archived ${archivedCount} completed import session(s) older than 30 days`,
-      );
+      logger.info(`[import] Archived ${archivedCount} completed import session(s) older than 30 days`)
     }
   }
 
   private async processBatch(): Promise<number> {
-    const countPendingItems = await this.countPendingItems();
-    importStagingPendingGauge.set(countPendingItems);
+    const countPendingItems = await this.countPendingItems()
+    importStagingPendingGauge.set(countPendingItems)
     if (countPendingItems === 0) {
       // Nothing to do, wait before polling again
-      return 0;
+      return 0
     }
 
     // 1. Check backpressure - inflight items + queue sizes
-    const availableCapacity = await this.getAvailableCapacity();
+    const availableCapacity = await this.getAvailableCapacity()
 
     if (availableCapacity <= 0) {
       // At capacity, wait before trying again
       backpressureLogger(
-        "info",
+        'info',
         `[import] Pending import items: ${countPendingItems}, but current capacity is ${availableCapacity}. Will wait until capacity is available.`,
-      );
-      return 0;
+      )
+      return 0
     }
 
-    logger.debug(
-      `[import] ${countPendingItems} pending items, available capacity: ${availableCapacity}`,
-    );
+    logger.debug(`[import] ${countPendingItems} pending items, available capacity: ${availableCapacity}`)
 
     // 2. Get candidate IDs with fair scheduling across users
-    const batchLimit = Math.min(this.batchSize, availableCapacity);
-    const candidateIds = await selectNextImportBatch(db, batchLimit);
+    const batchLimit = Math.min(this.batchSize, availableCapacity)
+    const candidateIds = await selectNextImportBatch(db, batchLimit)
 
-    if (candidateIds.length === 0) return 0;
+    if (candidateIds.length === 0) return 0
 
     // 3. Atomically claim rows - only rows still pending will be claimed
     // This prevents race conditions where multiple workers select the same rows
     const batch = await db
       .update(importStagingBookmarks)
-      .set({ status: "processing", processingStartedAt: new Date() })
-      .where(
-        and(
-          eq(importStagingBookmarks.status, "pending"),
-          inArray(importStagingBookmarks.id, candidateIds),
-        ),
-      )
-      .returning();
+      .set({ status: 'processing', processingStartedAt: new Date() })
+      .where(and(eq(importStagingBookmarks.status, 'pending'), inArray(importStagingBookmarks.id, candidateIds)))
+      .returning()
 
     // If no rows were claimed (another worker got them first), skip processing
-    if (batch.length === 0) return 0;
+    if (batch.length === 0) return 0
 
-    const batchTimer = importBatchDurationHistogram.startTimer();
+    const batchTimer = importBatchDurationHistogram.startTimer()
 
     // 4. Mark session(s) as running (using claimed rows, not candidates)
-    const sessionIds = [...new Set(batch.map((b) => b.importSessionId))];
+    const sessionIds = [...new Set(batch.map(b => b.importSessionId))]
     logger.info(
-      `[import] Claimed batch of ${batch.length} items from ${sessionIds.length} session(s): [${sessionIds.join(", ")}]`,
-    );
+      `[import] Claimed batch of ${batch.length} items from ${sessionIds.length} session(s): [${sessionIds.join(', ')}]`,
+    )
     await db
       .update(importSessions)
-      .set({ status: "running" })
-      .where(
-        and(
-          inArray(importSessions.id, sessionIds),
-          eq(importSessions.status, "pending"),
-        ),
-      );
+      .set({ status: 'running' })
+      .where(and(inArray(importSessions.id, sessionIds), eq(importSessions.status, 'pending')))
 
     // 5. Process in parallel
-    const results = await Promise.allSettled(
-      batch.map((staged) => this.processOneBookmark(staged)),
-    );
+    const results = await Promise.allSettled(batch.map(async staged => this.processOneBookmark(staged)))
 
-    const outcomes: Record<string, number> = {};
+    const outcomes: Record<string, number> = {}
     for (const r of results) {
-      const key = r.status === "fulfilled" ? r.value : "error";
-      outcomes[key] = (outcomes[key] ?? 0) + 1;
+      const key = r.status === 'fulfilled' ? r.value : 'error'
+      outcomes[key] = (outcomes[key] ?? 0) + 1
     }
     logger.debug(
       `[import] Batch results: ${Object.entries(outcomes)
         .map(([k, v]) => `${k}=${v}`)
-        .join(", ")}`,
-    );
+        .join(', ')}`,
+    )
 
     // 6. Check if any sessions are now complete
-    await this.checkAndCompleteEmptySessions(sessionIds);
+    await this.checkAndCompleteEmptySessions(sessionIds)
 
-    batchTimer(); // Record batch duration
+    batchTimer() // Record batch duration
 
-    return batch.length;
+    return batch.length
   }
 
   private async updateGauges() {
@@ -270,24 +233,17 @@ export class ImportWorker {
         count: count(),
       })
       .from(importSessions)
-      .where(
-        inArray(importSessions.status, [
-          "staging",
-          "pending",
-          "running",
-          "paused",
-        ]),
-      )
-      .groupBy(importSessions.status);
+      .where(inArray(importSessions.status, ['staging', 'pending', 'running', 'paused']))
+      .groupBy(importSessions.status)
 
     // Reset all status gauges to 0 first
-    for (const status of ["staging", "pending", "running", "paused"]) {
-      importSessionsGauge.set({ status }, 0);
+    for (const status of ['staging', 'pending', 'running', 'paused']) {
+      importSessionsGauge.set({ status }, 0)
     }
 
     // Set actual values
     for (const s of sessions) {
-      importSessionsGauge.set({ status: s.status }, s.count);
+      importSessionsGauge.set({ status: s.status }, s.count)
     }
   }
 
@@ -295,145 +251,123 @@ export class ImportWorker {
     const sessions = await db
       .select({ id: importSessions.id })
       .from(importSessions)
-      .where(inArray(importSessions.status, ["pending", "running"]));
+      .where(inArray(importSessions.status, ['pending', 'running']))
 
-    const sessionIds = sessions.map((session) => session.id);
+    const sessionIds = sessions.map(session => session.id)
     if (sessionIds.length === 0) {
-      return;
+      return
     }
 
-    await this.checkAndCompleteEmptySessions(sessionIds);
+    await this.checkAndCompleteEmptySessions(sessionIds)
   }
 
   private async countPendingItems(): Promise<number> {
     const res = await db
       .select({ count: count() })
       .from(importStagingBookmarks)
-      .innerJoin(
-        importSessions,
-        eq(importStagingBookmarks.importSessionId, importSessions.id),
-      )
-      .where(
-        and(
-          eq(importStagingBookmarks.status, "pending"),
-          inArray(importSessions.status, ["pending", "running"]),
-        ),
-      );
-    return res[0]?.count ?? 0;
+      .innerJoin(importSessions, eq(importStagingBookmarks.importSessionId, importSessions.id))
+      .where(and(eq(importStagingBookmarks.status, 'pending'), inArray(importSessions.status, ['pending', 'running'])))
+    return res[0]?.count ?? 0
   }
 
   private async attachBookmarkToLists(
-    caller: Awaited<ReturnType<typeof buildImpersonatingTRPCClient>>,
+    ctx: AuthedContext,
     session: typeof importSessions.$inferSelect,
     staged: typeof importStagingBookmarks.$inferSelect,
     bookmarkId: string,
   ): Promise<void> {
-    const listIds = new Set<string>();
+    const listIds = new Set<string>()
 
-    if (session.rootListId) {
-      listIds.add(session.rootListId);
+    if (session.rootListId !== null && session.rootListId.length > 0) {
+      listIds.add(session.rootListId)
     }
 
     if (staged.listIds && staged.listIds.length > 0) {
       for (const listId of staged.listIds) {
-        listIds.add(listId);
+        listIds.add(listId)
       }
     }
 
     for (const listId of listIds) {
       try {
-        await caller.lists.addToList({ listId, bookmarkId });
+        await listsService.addToList(ctx, { listId, bookmarkId })
       } catch (error) {
-        logger.warn(
-          `[import] Failed to add bookmark ${bookmarkId} to list ${listId}: ${error}`,
-        );
+        logger.warn(`[import] Failed to add bookmark ${bookmarkId} to list ${listId}: ${getSafeErrorMessage(error)}`)
       }
     }
   }
 
-  private async processOneBookmark(
-    staged: typeof importStagingBookmarks.$inferSelect,
-  ): Promise<string> {
+  private async processOneBookmark(staged: typeof importStagingBookmarks.$inferSelect): Promise<string> {
     const session = await db.query.importSessions.findFirst({
       where: eq(importSessions.id, staged.importSessionId),
-    });
+    })
 
-    if (!session || session.status === "paused") {
+    if (!session || session.status === 'paused') {
       // Session paused mid-batch, reset item to pending
-      await db
-        .update(importStagingBookmarks)
-        .set({ status: "pending" })
-        .where(eq(importStagingBookmarks.id, staged.id));
-      return "reset";
+      await db.update(importStagingBookmarks).set({ status: 'pending' }).where(eq(importStagingBookmarks.id, staged.id))
+      return 'reset'
     }
 
     try {
-      // Use existing tRPC mutation via internal caller
-      // Note: Duplicate detection is handled by createBookmark itself
-      const caller = await buildImpersonatingTRPCClient(session.userId);
+      const ctx = await buildImpersonatingAuthedContext(session.userId)
 
-      // Build the request based on bookmark type
-      type CreateBookmarkInput = Parameters<
-        typeof caller.bookmarks.createBookmark
-      >[0];
+      type CreateBookmarkInput = Parameters<typeof bookmarksService.createBookmark>[1]
 
-      const normalizedTitle = staged.title
-        ?.trim()
-        .substring(0, MAX_BOOKMARK_TITLE_LENGTH);
+      const normalizedTitle = staged.title?.trim().substring(0, MAX_BOOKMARK_TITLE_LENGTH)
 
       const baseRequest: Partial<CreateBookmarkInput> = {
-        title: normalizedTitle || undefined,
+        title: normalizedTitle !== undefined && normalizedTitle.length > 0 ? normalizedTitle : undefined,
         note: staged.note ?? undefined,
         createdAt: staged.sourceAddedAt ?? undefined,
-        crawlPriority: "low" as const,
+        crawlPriority: 'low' as const,
         archived: staged.archived ?? false,
-        source: "import",
-      };
+        source: 'import',
+      }
 
-      let bookmarkRequest: CreateBookmarkInput;
+      let bookmarkRequest: CreateBookmarkInput
 
-      if (staged.type === "link") {
-        if (!staged.url) {
-          throw new Error("URL is required for link bookmarks");
+      if (staged.type === 'link') {
+        if (staged.url === null || staged.url.length === 0) {
+          throw new Error('URL is required for link bookmarks')
         }
         bookmarkRequest = {
           ...baseRequest,
           type: BookmarkTypes.LINK,
           url: staged.url,
-        };
-      } else if (staged.type === "text") {
-        if (!staged.content) {
-          throw new Error("Content is required for text bookmarks");
+        }
+      } else if (staged.type === 'text') {
+        if (staged.content === null || staged.content.length === 0) {
+          throw new Error('Content is required for text bookmarks')
         }
         bookmarkRequest = {
           ...baseRequest,
           type: BookmarkTypes.TEXT,
           text: staged.content,
-        };
+        }
       } else {
         // asset type - skip for now as it needs special handling
         await db
           .update(importStagingBookmarks)
           .set({
-            status: "failed",
-            result: "rejected",
-            resultReason: "Asset bookmarks not yet supported",
+            status: 'failed',
+            result: 'rejected',
+            resultReason: 'Asset bookmarks not yet supported',
             completedAt: new Date(),
           })
-          .where(eq(importStagingBookmarks.id, staged.id));
-        await this.updateSessionLastProcessedAt(staged.importSessionId);
-        return "unsupported";
+          .where(eq(importStagingBookmarks.id, staged.id))
+        await this.updateSessionLastProcessedAt(staged.importSessionId)
+        return 'unsupported'
       }
 
-      const result = await caller.bookmarks.createBookmark(bookmarkRequest);
+      const result = await bookmarksService.createBookmark(ctx, bookmarkRequest)
 
-      // Apply tags via existing mutation (for both new and duplicate bookmarks)
+      // Apply tags via existing service (for both new and duplicate bookmarks)
       if (staged.tags && staged.tags.length > 0) {
-        await caller.bookmarks.updateTags({
+        await bookmarksService.updateTags(ctx, {
           bookmarkId: result.id,
-          attach: staged.tags.map((t) => ({ tagName: t })),
+          attach: staged.tags.map(t => ({ tagName: t })),
           detach: [],
-        });
+        })
       }
 
       // Handle duplicate case (createBookmark returns alreadyExists: true)
@@ -441,18 +375,18 @@ export class ImportWorker {
         await db
           .update(importStagingBookmarks)
           .set({
-            status: "completed",
-            result: "skipped_duplicate",
-            resultReason: "URL already exists",
+            status: 'completed',
+            result: 'skipped_duplicate',
+            resultReason: 'URL already exists',
             resultBookmarkId: result.id,
             completedAt: new Date(),
           })
-          .where(eq(importStagingBookmarks.id, staged.id));
+          .where(eq(importStagingBookmarks.id, staged.id))
 
-        importStagingProcessedCounter.inc({ result: "skipped_duplicate" });
-        await this.attachBookmarkToLists(caller, session, staged, result.id);
-        await this.updateSessionLastProcessedAt(staged.importSessionId);
-        return "duplicate";
+        importStagingProcessedCounter.inc({ result: 'skipped_duplicate' })
+        await this.attachBookmarkToLists(ctx, session, staged, result.id)
+        await this.updateSessionLastProcessedAt(staged.importSessionId)
+        return 'duplicate'
       }
 
       // Mark as accepted but keep in "processing" until crawl/tag is done
@@ -460,40 +394,35 @@ export class ImportWorker {
       await db
         .update(importStagingBookmarks)
         .set({
-          result: "accepted",
+          result: 'accepted',
           resultBookmarkId: result.id,
         })
-        .where(eq(importStagingBookmarks.id, staged.id));
+        .where(eq(importStagingBookmarks.id, staged.id))
 
-      await this.attachBookmarkToLists(caller, session, staged, result.id);
+      await this.attachBookmarkToLists(ctx, session, staged, result.id)
 
-      await this.updateSessionLastProcessedAt(staged.importSessionId);
-      return "accepted";
+      await this.updateSessionLastProcessedAt(staged.importSessionId)
+      return 'accepted'
     } catch (error) {
-      logger.error(
-        `[import] Error processing staged item ${staged.id}: ${error}`,
-      );
+      logger.error(`[import] Error processing staged item ${staged.id}: ${getSafeErrorMessage(error)}`)
       await db
         .update(importStagingBookmarks)
         .set({
-          status: "failed",
-          result: "rejected",
+          status: 'failed',
+          result: 'rejected',
           resultReason: getSafeErrorMessage(error),
           completedAt: new Date(),
         })
-        .where(eq(importStagingBookmarks.id, staged.id));
+        .where(eq(importStagingBookmarks.id, staged.id))
 
-      importStagingProcessedCounter.inc({ result: "rejected" });
-      await this.updateSessionLastProcessedAt(staged.importSessionId);
-      return "failed";
+      importStagingProcessedCounter.inc({ result: 'rejected' })
+      await this.updateSessionLastProcessedAt(staged.importSessionId)
+      return 'failed'
     }
   }
 
   private async updateSessionLastProcessedAt(sessionId: string) {
-    await db
-      .update(importSessions)
-      .set({ lastProcessedAt: new Date() })
-      .where(eq(importSessions.id, sessionId));
+    await db.update(importSessions).set({ lastProcessedAt: new Date() }).where(eq(importSessions.id, sessionId))
   }
 
   private async checkAndCompleteEmptySessions(sessionIds: string[]) {
@@ -504,40 +433,35 @@ export class ImportWorker {
         .where(
           and(
             eq(importStagingBookmarks.importSessionId, sessionId),
-            inArray(importStagingBookmarks.status, ["pending", "processing"]),
+            inArray(importStagingBookmarks.status, ['pending', 'processing']),
           ),
-        );
+        )
 
       if (remaining[0]?.count === 0) {
-        await withEventLog("bookmark.import", async () => {
-          logger.info(
-            `[import] Session ${sessionId} completed, all items processed`,
-          );
+        await withEventLog('bookmark.import', async () => {
+          logger.info(`[import] Session ${sessionId} completed, all items processed`)
           await db
             .update(importSessions)
-            .set({ status: "completed", completedAt: new Date() })
-            .where(eq(importSessions.id, sessionId));
+            .set({ status: 'completed', completedAt: new Date() })
+            .where(eq(importSessions.id, sessionId))
           const session = await db.query.importSessions.findFirst({
             where: eq(importSessions.id, sessionId),
             columns: { userId: true, name: true },
-          });
+          })
           const acceptedCount = await db
             .select({ count: count() })
             .from(importStagingBookmarks)
             .where(
-              and(
-                eq(importStagingBookmarks.importSessionId, sessionId),
-                eq(importStagingBookmarks.result, "accepted"),
-              ),
-            );
+              and(eq(importStagingBookmarks.importSessionId, sessionId), eq(importStagingBookmarks.result, 'accepted')),
+            )
           if (session) {
-            addLogFields<"bookmark.import">({
-              "user.id": session.userId,
-              "import.source": session.name,
-              "import.count": acceptedCount[0]?.count ?? 0,
-            });
+            addLogFields<'bookmark.import'>({
+              'user.id': session.userId,
+              'import.source': session.name,
+              'import.count': acceptedCount[0]?.count ?? 0,
+            })
           }
-        });
+        })
       }
     }
   }
@@ -558,98 +482,79 @@ export class ImportWorker {
         taggingStatus: bookmarks.taggingStatus,
       })
       .from(importStagingBookmarks)
-      .leftJoin(
-        bookmarks,
-        eq(bookmarks.id, importStagingBookmarks.resultBookmarkId),
-      )
-      .leftJoin(
-        bookmarkLinks,
-        eq(bookmarkLinks.id, importStagingBookmarks.resultBookmarkId),
-      )
+      .leftJoin(bookmarks, eq(bookmarks.id, importStagingBookmarks.resultBookmarkId))
+      .leftJoin(bookmarkLinks, eq(bookmarkLinks.id, importStagingBookmarks.resultBookmarkId))
       .where(
         and(
-          eq(importStagingBookmarks.status, "processing"),
+          eq(importStagingBookmarks.status, 'processing'),
           isNotNull(importStagingBookmarks.resultBookmarkId),
           // Crawl is done (not pending) - either success, failure, or null (not a link)
           or(
             isNull(bookmarkLinks.crawlStatus),
-            eq(bookmarkLinks.crawlStatus, "success"),
-            eq(bookmarkLinks.crawlStatus, "failure"),
+            eq(bookmarkLinks.crawlStatus, 'success'),
+            eq(bookmarkLinks.crawlStatus, 'failure'),
           ),
           // Tagging is done (not pending) - either success, failure, or null
           or(
             isNull(bookmarks.taggingStatus),
-            eq(bookmarks.taggingStatus, "success"),
-            eq(bookmarks.taggingStatus, "failure"),
+            eq(bookmarks.taggingStatus, 'success'),
+            eq(bookmarks.taggingStatus, 'failure'),
           ),
         ),
-      );
+      )
 
     if (completedItems.length === 0) {
-      return 0;
+      return 0
     }
 
-    const succeededItems = completedItems.filter(
-      (i) => i.crawlStatus !== "failure" && i.taggingStatus !== "failure",
-    );
-    const failedItems = completedItems.filter(
-      (i) => i.crawlStatus === "failure" || i.taggingStatus === "failure",
-    );
+    const succeededItems = completedItems.filter(i => i.crawlStatus !== 'failure' && i.taggingStatus !== 'failure')
+    const failedItems = completedItems.filter(i => i.crawlStatus === 'failure' || i.taggingStatus === 'failure')
 
     logger.debug(
       `[import] ${completedItems.length} item(s) finished downstream processing (${succeededItems.length} succeeded, ${failedItems.length} failed)`,
-    );
+    )
 
     // Mark succeeded items as completed
     if (succeededItems.length > 0) {
       await db
         .update(importStagingBookmarks)
         .set({
-          status: "completed",
+          status: 'completed',
           completedAt: new Date(),
         })
         .where(
           inArray(
             importStagingBookmarks.id,
-            succeededItems.map((i) => i.id),
+            succeededItems.map(i => i.id),
           ),
-        );
+        )
 
-      importStagingProcessedCounter.inc(
-        { result: "accepted" },
-        succeededItems.length,
-      );
+      importStagingProcessedCounter.inc({ result: 'accepted' }, succeededItems.length)
     }
 
     // Mark failed items as failed
     if (failedItems.length > 0) {
       for (const item of failedItems) {
-        const reason =
-          item.crawlStatus === "failure" ? "Crawl failed" : "Tagging failed";
+        const reason = item.crawlStatus === 'failure' ? 'Crawl failed' : 'Tagging failed'
         await db
           .update(importStagingBookmarks)
           .set({
-            status: "failed",
-            result: "rejected",
+            status: 'failed',
+            result: 'rejected',
             resultReason: reason,
             completedAt: new Date(),
           })
-          .where(eq(importStagingBookmarks.id, item.id));
+          .where(eq(importStagingBookmarks.id, item.id))
       }
 
-      importStagingProcessedCounter.inc(
-        { result: "rejected" },
-        failedItems.length,
-      );
+      importStagingProcessedCounter.inc({ result: 'rejected' }, failedItems.length)
     }
 
     // Check if any sessions are now complete
-    const sessionIds = [
-      ...new Set(completedItems.map((i) => i.importSessionId)),
-    ];
-    await this.checkAndCompleteEmptySessions(sessionIds);
+    const sessionIds = [...new Set(completedItems.map(i => i.importSessionId))]
+    await this.checkAndCompleteEmptySessions(sessionIds)
 
-    return completedItems.length;
+    return completedItems.length
   }
 
   /**
@@ -661,18 +566,15 @@ export class ImportWorker {
       .from(importStagingBookmarks)
       .where(
         and(
-          eq(importStagingBookmarks.status, "processing"),
-          gt(
-            importStagingBookmarks.processingStartedAt,
-            new Date(Date.now() - this.staleThresholdMs),
-          ),
+          eq(importStagingBookmarks.status, 'processing'),
+          gt(importStagingBookmarks.processingStartedAt, new Date(Date.now() - this.staleThresholdMs)),
         ),
-      );
+      )
 
-    const inFlight = processingCount[0]?.count ?? 0;
-    importStagingInFlightGauge.set(inFlight);
+    const inFlight = processingCount[0]?.count ?? 0
+    importStagingInFlightGauge.set(inFlight)
 
-    return this.maxInFlight - inFlight;
+    return this.maxInFlight - inFlight
   }
 
   /**
@@ -683,40 +585,38 @@ export class ImportWorker {
    * are waiting for downstream processing (crawl/tag), not stale.
    */
   private async resetStaleProcessingItems(): Promise<number> {
-    const staleThreshold = new Date(Date.now() - this.staleThresholdMs);
+    const staleThreshold = new Date(Date.now() - this.staleThresholdMs)
 
     const staleItems = await db
       .select({ id: importStagingBookmarks.id })
       .from(importStagingBookmarks)
       .where(
         and(
-          eq(importStagingBookmarks.status, "processing"),
+          eq(importStagingBookmarks.status, 'processing'),
           lt(importStagingBookmarks.processingStartedAt, staleThreshold),
           // Only reset items that haven't created a bookmark yet
           // Items with a bookmark are waiting for downstream, not stale
           isNull(importStagingBookmarks.resultBookmarkId),
         ),
-      );
+      )
 
     if (staleItems.length > 0) {
-      logger.warn(
-        `[import] Resetting ${staleItems.length} stale processing items`,
-      );
+      logger.warn(`[import] Resetting ${staleItems.length} stale processing items`)
 
       await db
         .update(importStagingBookmarks)
-        .set({ status: "pending", processingStartedAt: null })
+        .set({ status: 'pending', processingStartedAt: null })
         .where(
           inArray(
             importStagingBookmarks.id,
-            staleItems.map((i) => i.id),
+            staleItems.map(i => i.id),
           ),
-        );
+        )
 
-      importStagingStaleResetCounter.inc(staleItems.length);
-      return staleItems.length;
+      importStagingStaleResetCounter.inc(staleItems.length)
+      return staleItems.length
     }
 
-    return 0;
+    return 0
   }
 }

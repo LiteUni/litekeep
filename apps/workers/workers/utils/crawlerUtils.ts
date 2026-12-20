@@ -1,5 +1,5 @@
 export function truncateUrl(url: string): string {
-  return url.length > 100 ? url.slice(0, 100) + "..." : url;
+  return url.length > 100 ? `${url.slice(0, 100)}...` : url
 }
 
 /**
@@ -7,19 +7,19 @@ export function truncateUrl(url: string): string {
  */
 export function redactUrlCredentials(url: string): string {
   try {
-    const parsed = new URL(url);
+    const parsed = new URL(url)
     for (const key of parsed.searchParams.keys()) {
-      parsed.searchParams.set(key, "REDACTED");
+      parsed.searchParams.set(key, 'REDACTED')
     }
     if (parsed.username) {
-      parsed.username = "REDACTED";
+      parsed.username = 'REDACTED'
     }
     if (parsed.password) {
-      parsed.password = "REDACTED";
+      parsed.password = 'REDACTED'
     }
-    return parsed.toString();
+    return parsed.toString()
   } catch {
-    return url;
+    return url
   }
 }
 
@@ -28,17 +28,17 @@ export function redactUrlCredentials(url: string): string {
  * and lowercasing the media type, so comparisons against supported types work.
  */
 export function normalizeContentType(header: string | null): string | null {
-  if (!header) {
-    return null;
+  if (header === null || header.length === 0) {
+    return null
   }
-  return header.split(";", 1)[0]!.trim().toLowerCase();
+  return header.split(';', 1)[0].trim().toLowerCase()
 }
 
 export function shouldRetryCrawlStatusCode(statusCode: number | null): boolean {
   if (statusCode === null) {
-    return false;
+    return false
   }
-  return statusCode === 403 || statusCode === 429 || statusCode >= 500;
+  return statusCode === 403 || statusCode === 429 || statusCode >= 500
 }
 
 /**
@@ -47,7 +47,5 @@ export function shouldRetryCrawlStatusCode(statusCode: number | null): boolean {
  * marker and applies Chrome's user-agent reduction (minor version zeroed).
  */
 export function normalizeBrowserUserAgent(userAgent: string): string {
-  return userAgent
-    .replace("HeadlessChrome/", "Chrome/")
-    .replace(/Chrome\/(\d+)\.[\d.]+/, "Chrome/$1.0.0.0");
+  return userAgent.replace('HeadlessChrome/', 'Chrome/').replace(/Chrome\/(\d+)\.[\d.]+/, 'Chrome/$1.0.0.0')
 }

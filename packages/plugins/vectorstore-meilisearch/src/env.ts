@@ -1,4 +1,5 @@
-import { z } from "zod";
+import process from 'node:process'
+import { z } from 'zod'
 
 const rawConfig = z
   .object({
@@ -11,12 +12,11 @@ const rawConfig = z
     MEILI_BATCH_SIZE: z.coerce.number().int().positive().default(50),
     MEILI_BATCH_TIMEOUT_MS: z.coerce.number().int().positive().default(500),
   })
-  .parse(process.env);
+  .parse(process.env)
 
 export const envConfig = {
   MEILI_ADDR: rawConfig.MEILI_VECTOR_ADDR ?? rawConfig.MEILI_ADDR,
-  MEILI_MASTER_KEY:
-    rawConfig.MEILI_VECTOR_MASTER_KEY ?? rawConfig.MEILI_MASTER_KEY ?? "",
+  MEILI_MASTER_KEY: rawConfig.MEILI_VECTOR_MASTER_KEY ?? rawConfig.MEILI_MASTER_KEY ?? '',
   MEILI_BATCH_SIZE: rawConfig.MEILI_BATCH_SIZE,
   MEILI_BATCH_TIMEOUT_MS: rawConfig.MEILI_BATCH_TIMEOUT_MS,
-};
+}

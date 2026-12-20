@@ -1,36 +1,55 @@
 {
   "$schema": "https://json.schemastore.org/package.json",
-  "name": "@karakeep/shared",
+  "name": "@liteuni/litekeep-shared",
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "dependencies": {
-    "cheerio": "^1.2.0",
-    "csv-parse": "^7.0.2",
-    "domhandler": "^5.0.3",
-    "html-to-text": "^9.0.5",
-    "ollama": "^0.5.14",
-    "openai": "^6.34.0",
-    "tiktoken": "^1.0.22",
-    "typescript-parsec": "^0.3.4",
-    "undici": "^6.28.1",
-    "winston": "^3.11.0",
-    "zod": "^4.2.0"
-  },
-  "devDependencies": {
-    "@karakeep/tsconfig": "workspace:^0.1.0",
-    "@types/html-to-text": "^9.0.4",
-    "typescript": "^7.0.2",
-    "vite-tsconfig-paths": "^6.1.1",
-    "vitest": "^4.1.11"
+  "exports": {
+    ".": "./src/index.ts",
+    "./config": "./src/config/config.ts",
+    "./logger": "./src/config/logger.ts",
+    "./langs": "./src/config/langs.ts",
+    "./read-only-mode": "./src/config/read-only-mode.ts",
+    "./wrapped": "./src/config/wrapped.ts",
+    "./plugins": "./src/config/plugins.ts",
+    "./queueing": "./src/config/queueing.ts",
+    "./ratelimiting": "./src/config/ratelimiting.ts",
+    "./assetdb": "./src/config/assetdb.ts",
+    "./vector-store": "./src/config/vector-store.ts",
+    "./storage-quota": "./src/config/storage-quota.ts",
+    "./signed-tokens": "./src/config/signed-tokens.ts",
+    "./constants": "./src/constants.ts",
+    "./schemas": "./src/schemas/index.ts",
+    "./schemas/*": "./src/schemas/*.ts",
+    "./search": "./src/search/index.ts",
+    "./search/*": "./src/search/*.ts",
+    "./inference": "./src/inference/index.ts",
+    "./inference/*": "./src/inference/*.ts",
+    "./import-export": "./src/import-export/index.ts",
+    "./utils": "./src/utils/index.ts",
+    "./utils/*": "./src/utils/*.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "format": "oxfmt --ignore-path=../../.gitignore --check .",
-    "format:fix": "oxfmt --ignore-path=../../.gitignore .",
-    "lint": "oxlint --ignore-path=../../.gitignore .",
-    "lint:fix": "oxlint --ignore-path=../../.gitignore . --fix",
-    "test": "vitest"
+    "test": "vitest run"
   },
-  "main": "index.ts"
+  "dependencies": {
+    "cheerio": "^1.2.0",
+    "csv-parse": "^7.0.3",
+    "domhandler": "^6.0.1",
+    "html-to-text": "^10.0.1",
+    "ollama": "^0.6.4",
+    "openai": "^7.79.0",
+    "tiktoken": "^1.0.22",
+    "typescript-parsec": "^0.3.4",
+    "undici": "^8.14.1",
+    "winston": "^3.19.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/html-to-text": "^9.0.4",
+    "@types/node": "^26.6.12",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2"
+  }
 }

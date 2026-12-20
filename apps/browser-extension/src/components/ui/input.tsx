@@ -1,24 +1,30 @@
-import * as React from "react";
+import type { ComponentProps } from '@solidjs/web'
+import { omit } from 'solid-js'
+import { cn } from '../../lib/cn'
 
-import { cn } from "../../utils/css";
+export interface InputProps extends ComponentProps<'input'> {
+  invalid?: boolean
+}
 
-export type InputProps = React.InputHTMLAttributes<HTMLInputElement>;
+/**
+ * Single-line text input styled with design tokens and validation state
+ */
+export function Input(props: InputProps) {
+  const rest = omit(props, 'class', 'invalid')
 
-const Input = React.forwardRef<HTMLInputElement, InputProps>(
-  ({ className, type, ...props }, ref) => {
-    return (
-      <input
-        type={type}
-        className={cn(
-          "flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm shadow-sm transition-[color,box-shadow] file:border-0 file:bg-transparent file:text-sm file:font-medium placeholder:text-muted-foreground focus-visible:border-ring focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-input/30",
-          className,
-        )}
-        ref={ref}
-        {...props}
-      />
-    );
-  },
-);
-Input.displayName = "Input";
-
-export { Input };
+  return (
+    <input
+      {...rest}
+      aria-invalid={props.invalid ? 'true' : undefined}
+      class={cn(
+        'h-9 w-full rounded-[var(--radius-md)] border bg-[var(--bg-elevated)] px-3 py-1.5 text-sm text-[var(--fg)]',
+        'placeholder:text-[var(--fg-subtle)] shadow-2xs transition-colors duration-[var(--duration-press)]',
+        'disabled:cursor-not-allowed disabled:opacity-50',
+        props.invalid
+          ? 'border-[var(--destructive)] focus-visible:outline-[var(--destructive)]'
+          : 'border-[var(--border-strong)] user-invalid:border-[var(--destructive)]',
+        props.class,
+      )}
+    />
+  )
+}

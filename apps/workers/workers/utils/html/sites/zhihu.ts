@@ -1,9 +1,9 @@
-import type { SiteAdapter } from "./types";
+import type { SiteAdapter } from './types'
 
 export const zhihu: SiteAdapter = {
-  id: "zhihu",
+  id: 'zhihu',
   humanOnlyInterstitials: {
     // Security verification.
-    titles: ["安全验证 - 知乎", "安全验证"],
+    titles: ['安全验证 - 知乎', '安全验证'],
   },
-};
+}

@@ -4,7 +4,7 @@ metadata:
   name: web
 spec:
   selector:
-    app: karakeep-web
+    app: litekeep-web
   ports:
     - protocol: TCP
       port: 3000

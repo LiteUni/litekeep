@@ -1,0 +1,21 @@
+{
+  "files": [],
+  "references": [
+    { "path": "./tsconfig.node.json" },
+    { "path": "./packages/shared" },
+    { "path": "./packages/db" },
+    { "path": "./packages/plugins" },
+    { "path": "./packages/core" },
+    { "path": "./packages/open-api" },
+    { "path": "./packages/sdk" },
+    { "path": "./packages/e2e_tests" },
+    { "path": "./apps/server" },
+    { "path": "./apps/workers" },
+    { "path": "./apps/web" },
+    { "path": "./apps/browser-extension" },
+    { "path": "./apps/cli" },
+    { "path": "./apps/mcp" },
+    { "path": "./tools/compare-models" },
+    { "path": "./tools/seed-snapshot" }
+  ]
+}

@@ -1,25 +1,36 @@
 /**
- * Host-permission helpers for the client-side crawling feature.
- *
- * `<all_urls>` is declared as an *optional* host permission so it isn't granted
- * at install time. It's only needed when the user opts in to client-side
- * crawling (capturing pages in the browser via SingleFile), at which point we
- * ask for it via `chrome.permissions.request()` — which must be called from a
- * user gesture (e.g. flipping the settings switch).
+ * Converts a URL into an origin match pattern for runtime host permissions
  */
-
-const HOST_PERMISSIONS: chrome.permissions.Permissions = {
-  origins: ["<all_urls>"],
-};
-
-export function hasHostPermission(): Promise<boolean> {
-  return chrome.permissions.contains(HOST_PERMISSIONS);
+function toOriginPermissionPattern(url: string): string | null {
+  try {
+    const parsed = new URL(url)
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return null
+    }
+    return `${parsed.origin}/*`
+  } catch {
+    return null
+  }
 }
 
-export function requestHostPermission(): Promise<boolean> {
-  return chrome.permissions.request(HOST_PERMISSIONS);
+/**
+ * Checks whether the extension already holds optional host permission for the URL
+ */
+export async function hasContentScriptHostPermission(url: string): Promise<boolean> {
+  const originPattern = toOriginPermissionPattern(url)
+  if (originPattern === null) {
+    return false
+  }
+  return chrome.permissions.contains({ origins: [originPattern] })
 }
 
-export function removeHostPermission(): Promise<boolean> {
-  return chrome.permissions.remove(HOST_PERMISSIONS);
+/**
+ * Requests host permission synchronously inside a user gesture handler
+ */
+export async function requestContentScriptHostPermission(url: string): Promise<boolean> {
+  const originPattern = toOriginPermissionPattern(url)
+  if (originPattern === null) {
+    return false
+  }
+  return chrome.permissions.request({ origins: [originPattern] })
 }

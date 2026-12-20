@@ -1,24 +1,18 @@
-import type { Rules } from "metascraper";
-import metascraper from "metascraper";
-import metascraperAuthor from "metascraper-author";
-import metascraperDate from "metascraper-date";
-import metascraperDescription from "metascraper-description";
-import metascraperImage from "metascraper-image";
-import metascraperPublisher from "metascraper-publisher";
-import metascraperTitle from "metascraper-title";
-import metascraperUrl from "metascraper-url";
+import type { MetascraperSlot, SiteAdapter } from './sites'
+import type { Rules } from 'metascraper'
+import metascraper from 'metascraper'
+import metascraperAuthor from 'metascraper-author'
+import metascraperDate from 'metascraper-date'
+import metascraperDescription from 'metascraper-description'
+import metascraperImage from 'metascraper-image'
+import metascraperPublisher from 'metascraper-publisher'
+import metascraperTitle from 'metascraper-title'
+import metascraperUrl from 'metascraper-url'
+import metascraperSafeFavicon from './metascraperSafeFavicon'
 
-import type { MetascraperSlot, SiteAdapter } from "./sites";
-import metascraperSafeFavicon from "./metascraperSafeFavicon";
-
-async function loadSlot(
-  adapters: SiteAdapter[],
-  slot: MetascraperSlot,
-): Promise<Rules[]> {
-  const loaded = await Promise.all(
-    adapters.map((adapter) => adapter.metascraper?.[slot]?.() ?? []),
-  );
-  return loaded.flat();
+async function loadSlot(adapters: SiteAdapter[], slot: MetascraperSlot): Promise<Rules[]> {
+  const loaded = await Promise.all(adapters.map(async adapter => adapter.metascraper?.[slot]?.() ?? []))
+  return loaded.flat()
 }
 
 /**
@@ -29,10 +23,10 @@ async function loadSlot(
  */
 export async function buildMetascraperParser(adapters: SiteAdapter[]) {
   const [beforeDate, afterDate, beforeImage] = await Promise.all([
-    loadSlot(adapters, "before-date"),
-    loadSlot(adapters, "after-date"),
-    loadSlot(adapters, "before-image"),
-  ]);
+    loadSlot(adapters, 'before-date'),
+    loadSlot(adapters, 'after-date'),
+    loadSlot(adapters, 'before-image'),
+  ])
 
   return metascraper([
     ...beforeDate,
@@ -49,5 +43,5 @@ export async function buildMetascraperParser(adapters: SiteAdapter[]) {
     metascraperImage(),
     metascraperSafeFavicon(),
     metascraperUrl(),
-  ]);
+  ])
 }

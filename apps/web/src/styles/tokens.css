@@ -1,0 +1,82 @@
+:root {
+  color-scheme: light dark;
+
+  --bg: light-dark(#fafafa, #0b0d11);
+  --surface: light-dark(#ffffff, #12151c);
+  --surface-elevated: light-dark(#ffffff, #181c25);
+  --surface-muted: light-dark(#f2f4f7, #1a1f29);
+  --surface-hover: light-dark(#eceff4, #222834);
+
+  --border: light-dark(#e3e6ed, #272e3b);
+  --border-strong: light-dark(#cbd2de, #394254);
+
+  --text: light-dark(#111827, #f3f4f6);
+  --text-muted: light-dark(#4b5563, #9ca3af);
+  --text-subtle: light-dark(#6b7280, #8b95a5);
+
+  --accent: light-dark(#4338ca, #818cf8);
+  --accent-hover: light-dark(#3730a3, #a5b4fc);
+  --accent-fg: light-dark(#ffffff, #0b0d11);
+  --accent-soft: light-dark(rgb(67 56 202 / 0.1), rgb(129 140 248 / 0.16));
+
+  --danger: light-dark(#dc2626, #f87171);
+  --danger-hover: light-dark(#b91c1c, #fca5a5);
+  --danger-fg: light-dark(#ffffff, #140808);
+  --danger-soft: light-dark(rgb(220 38 38 / 0.1), rgb(248 113 113 / 0.16));
+
+  --success: light-dark(#15803d, #4ade80);
+  --success-soft: light-dark(rgb(21 128 61 / 0.1), rgb(74 222 128 / 0.16));
+
+  --warning: light-dark(#b45309, #fbbf24);
+  --warning-soft: light-dark(rgb(180 83 9 / 0.1), rgb(251 191 36 / 0.16));
+
+  --shadow-sm: light-dark(0 1px 2px rgb(15 23 42 / 0.05), 0 1px 2px rgb(0 0 0 / 0.35));
+  --shadow-md: light-dark(0 8px 24px -4px rgb(15 23 42 / 0.1), 0 12px 28px -4px rgb(0 0 0 / 0.5));
+  --shadow-lg: light-dark(0 20px 44px -8px rgb(15 23 42 / 0.16), 0 24px 52px -8px rgb(0 0 0 / 0.65));
+
+  --backdrop: rgb(10 12 16 / 0.5);
+
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-xl: 16px;
+  --radius-full: 9999px;
+
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-in: cubic-bezier(0.55, 0, 1, 0.45);
+  --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+
+  --t-snap: 80ms;
+  --t-snap-out: 60ms;
+  --t-panel: 160ms;
+  --t-panel-out: 120ms;
+  --t-overlay: 240ms;
+  --t-overlay-out: 160ms;
+
+  --font-sans: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+  --font-serif: Charter, 'Iowan Old Style', Georgia, Cambria, 'Times New Roman', serif;
+  --font-mono: ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, monospace;
+
+  --sidebar-width: 15.5rem;
+  --sidebar-collapsed-width: 4rem;
+}
+
+:root:has(> head > meta[name='color-scheme'][content='dark']),
+:root.dark {
+  color-scheme: dark;
+}
+
+:root:has(> head > meta[name='color-scheme'][content='light']) {
+  color-scheme: light;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --t-snap: 1ms;
+    --t-snap-out: 1ms;
+    --t-panel: 1ms;
+    --t-panel-out: 1ms;
+    --t-overlay: 1ms;
+    --t-overlay-out: 1ms;
+  }
+}

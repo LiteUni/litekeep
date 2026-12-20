@@ -1,48 +1,48 @@
 {
   "$schema": "https://json.schemastore.org/package.json",
-  "name": "@karakeep/mcp",
+  "name": "@liteuni/litekeep-mcp",
   "version": "0.36.0",
-  "description": "MCP server for Karakeep",
-  "license": "GNU Affero General Public License version 3",
-  "type": "module",
+  "description": "MCP server for LiteKeep",
   "keywords": [
-    "hoarder",
-    "karakeep",
+    "bookmark",
+    "litekeep",
     "mcp"
   ],
-  "bin": {
-    "karakeep-mcp": "dist/index.js"
-  },
-  "devDependencies": {
-    "@karakeep/shared": "workspace:*",
-    "@karakeep/tsconfig": "workspace:^0.1.0",
-    "@tsconfig/node22": "^22.0.0",
-    "@types/turndown": "^5.0.5",
-    "tsx": "^4.23.13",
-    "typescript": "^7.0.2",
-    "vite": "^8.3.0",
-    "vite-tsconfig-paths": "^6.1.1",
-    "vitest": "^4.1.11"
-  },
-  "scripts": {
-    "build": "vite build && node -e \"require('node:fs').chmodSync('dist/index.js', 0o755)\"",
-    "run": "node --import tsx src/index.ts",
-    "lint": "oxlint --ignore-path=../../.gitignore .",
-    "lint:fix": "oxlint --ignore-path=../../.gitignore . --fix",
-    "format": "oxfmt --ignore-path=../../.gitignore --ignore-path=./.gitignore --check .",
-    "format:fix": "oxfmt --ignore-path=../../.gitignore --ignore-path=./.gitignore .",
-    "test": "vitest",
-    "typecheck": "tsc --noEmit"
-  },
+  "license": "AGPL-3.0",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/karakeep-app/karakeep.git",
+    "url": "git+https://github.com/LiteUni/litekeep.git",
     "directory": "apps/mcp"
   },
+  "bin": {
+    "litekeep-mcp": "dist/index.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "type": "module",
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "tsdown && node -e \"require('node:fs').chmodSync('dist/index.js', 0o755)\"",
+    "run": "node --import tsx src/index.ts",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
   "dependencies": {
-    "@karakeep/sdk": "workspace:*",
-    "@modelcontextprotocol/server": "^2.0.0",
-    "turndown": "^7.2.0",
-    "zod": "^4.2.0"
+    "@liteuni/litekeep-sdk": "workspace:*",
+    "@modelcontextprotocol/server": "^2.6.0",
+    "turndown": "^7.2.5",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@liteuni/litekeep-shared": "workspace:*",
+    "@types/node": "^26.6.12",
+    "@types/turndown": "^5.0.6",
+    "tsdown": "^0.23.11",
+    "tsx": "^4.23.16",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2"
   }
 }

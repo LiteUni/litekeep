@@ -1,222 +1,154 @@
-import dns from "node:dns/promises";
-import http from "node:http";
-import https from "node:https";
-import type { LookupFunction } from "node:net";
-import { Readable } from "node:stream";
-import type { HeadersInit, RequestInit, Response } from "node-fetch";
-import { HttpProxyAgent } from "http-proxy-agent";
-import { HttpsProxyAgent } from "https-proxy-agent";
-import ipaddr from "ipaddr.js";
-import { LRUCache } from "lru-cache";
-import fetch, { Headers } from "node-fetch";
-
-import serverConfig from "@karakeep/shared/config";
-import logger from "@karakeep/shared/logger";
+import type { HeadersInit, RequestInit, Response } from 'node-fetch'
+import type { LookupFunction } from 'node:net'
+import dns from 'node:dns/promises'
+import http from 'node:http'
+import https from 'node:https'
+import { Readable } from 'node:stream'
+import serverConfig from '@liteuni/litekeep-shared/config'
+import logger from '@liteuni/litekeep-shared/logger'
+import { HttpProxyAgent } from 'http-proxy-agent'
+import { HttpsProxyAgent } from 'https-proxy-agent'
+import ipaddr from 'ipaddr.js'
+import { LRUCache } from 'lru-cache'
+import fetch, { Headers } from 'node-fetch'
 
 const DISALLOWED_IP_RANGES = new Set([
   // IPv4 ranges
-  "unspecified",
-  "broadcast",
-  "multicast",
-  "linkLocal",
-  "loopback",
-  "private",
-  "reserved",
-  "carrierGradeNat",
+  'unspecified',
+  'broadcast',
+  'multicast',
+  'linkLocal',
+  'loopback',
+  'private',
+  'reserved',
+  'carrierGradeNat',
   // IPv6 ranges
-  "uniqueLocal",
-  "6to4", // RFC 3056 - IPv6 transition mechanism
-  "teredo", // RFC 4380 - IPv6 tunneling
-  "benchmarking", // RFC 5180 - benchmarking addresses
-  "deprecated", // RFC 3879 - deprecated IPv6 addresses
-  "discard", // RFC 6666 - discard-only prefix
-]);
+  'uniqueLocal',
+  '6to4', // RFC 3056 - IPv6 transition mechanism
+  'teredo', // RFC 4380 - IPv6 tunneling
+  'benchmarking', // RFC 5180 - benchmarking addresses
+  'deprecated', // RFC 3879 - deprecated IPv6 addresses
+  'discard', // RFC 6666 - discard-only prefix
+])
 
 // DNS cache with 5 minute TTL and max 1000 entries
 const dnsCache = new LRUCache<string, string[]>({
   max: 1000,
   ttl: 5 * 60 * 1000, // 5 minutes in milliseconds
-});
+})
 
 async function resolveHostAddresses(hostname: string): Promise<string[]> {
   const resolver = new dns.Resolver({
     timeout: serverConfig.crawler.ipValidation.dnsResolverTimeoutSec * 1000,
-  });
+  })
 
-  const results = await Promise.allSettled([
-    resolver.resolve4(hostname),
-    resolver.resolve6(hostname),
-  ]);
+  const results = await Promise.allSettled([resolver.resolve4(hostname), resolver.resolve6(hostname)])
 
-  const addresses: string[] = [];
-  const errors: string[] = [];
+  const addresses: string[] = []
+  const errors: string[] = []
 
   for (const result of results) {
-    if (result.status === "fulfilled") {
-      addresses.push(...result.value);
+    if (result.status === 'fulfilled') {
+      addresses.push(...result.value)
     } else {
-      const reason = result.reason;
+      const reason: unknown = result.reason
       if (reason instanceof Error) {
-        errors.push(reason.message);
+        errors.push(reason.message)
       } else {
-        errors.push(String(reason));
+        errors.push(String(reason))
       }
     }
   }
 
   if (addresses.length > 0) {
-    return addresses;
+    return addresses
   }
 
-  const errorMessage =
-    errors.length > 0
-      ? errors.join("; ")
-      : "DNS lookup did not return any A or AAAA records";
-  throw new Error(errorMessage);
+  const errorMessage = errors.length > 0 ? errors.join('; ') : 'DNS lookup did not return any A or AAAA records'
+  throw new Error(errorMessage)
 }
 
-// IPv6 ranges that carry an IPv4 address in their last 32 bits, which a
-// translator (NAT64/SIIT) on the host network may route to that IPv4 address:
-// IPv4-mapped (::ffff:0:0/96), the NAT64 well-known prefix (64:ff9b::/96,
-// RFC 6052) and IPv4-translated addresses (::ffff:0:0:0/96, RFC 6145).
-// They aren't blocked wholesale because on IPv6-only networks DNS64
-// synthesizes NAT64 addresses for every public IPv4-only site.
-const IPV4_EMBEDDING_RANGES = new Set(["ipv4Mapped", "rfc6052", "rfc6145"]);
+// IPv6 ranges wrapping an embedded IPv4 address in their last 32 bits (::ffff:0:0/96,
+// 64:ff9b::/96, ::ffff:0:0:0/96). On IPv6-only networks DNS64 synthesizes NAT64
+// addresses for public IPv4 sites, so inspect the embedded IPv4 rather than blocking wholesale.
+const IPV4_EMBEDDING_RANGES = new Set(['ipv4Mapped', 'rfc6052', 'rfc6145'])
 
 function isAddressForbidden(address: string): boolean {
   if (!ipaddr.isValid(address)) {
-    return true;
+    return true
   }
-  const parsed = ipaddr.parse(address);
-  const range = parsed.range();
-  if (parsed.kind() === "ipv6" && IPV4_EMBEDDING_RANGES.has(range)) {
-    const embedded = new ipaddr.IPv4(parsed.toByteArray().slice(12));
-    return DISALLOWED_IP_RANGES.has(embedded.range());
+  const parsed = ipaddr.parse(address)
+  const range = parsed.range()
+  if (parsed.kind() === 'ipv6' && IPV4_EMBEDDING_RANGES.has(range)) {
+    const embedded = new ipaddr.IPv4(parsed.toByteArray().slice(12))
+    return DISALLOWED_IP_RANGES.has(embedded.range())
   }
-  return DISALLOWED_IP_RANGES.has(range);
+  return DISALLOWED_IP_RANGES.has(range)
 }
 
 export function getBookmarkDomain(url?: string | null): string | undefined {
-  if (!url) return undefined;
+  if (url === undefined || url === null || url.length === 0) {
+    return undefined
+  }
   try {
-    return new URL(url).hostname;
+    return new URL(url).hostname
   } catch {
-    return undefined;
+    return undefined
   }
 }
 
-export type UrlValidationResult =
-  | { ok: true; url: URL; resolvedAddresses?: string[] }
-  | { ok: false; reason: string };
+export type UrlValidationResult = { ok: true; url: URL; resolvedAddresses?: string[] } | { ok: false; reason: string }
 
-function hostnameMatchesAnyPattern(
-  hostname: string,
-  patterns: string[],
-): boolean {
-  function hostnameMatchesPattern(hostname: string, pattern: string): boolean {
-    if (pattern === ".") {
-      return true;
+function hostnameMatchesAnyPattern(hostname: string, patterns: string[]): boolean {
+  function hostnameMatchesPattern(targetHost: string, pattern: string): boolean {
+    if (pattern === '.') {
+      return true
     }
 
     return (
-      pattern === hostname ||
-      (pattern.startsWith(".") && hostname.endsWith(pattern)) ||
-      hostname.endsWith("." + pattern)
-    );
+      pattern === targetHost ||
+      (pattern.startsWith('.') && targetHost.endsWith(pattern)) ||
+      targetHost.endsWith(`.${pattern}`)
+    )
   }
 
   for (const pattern of patterns) {
     if (hostnameMatchesPattern(hostname, pattern)) {
-      return true;
+      return true
     }
   }
-  return false;
+  return false
 }
 
 function isHostnameAllowedForInternalAccess(hostname: string): boolean {
   if (!serverConfig.allowedInternalHostnames) {
-    return false;
+    return false
   }
-  return hostnameMatchesAnyPattern(
-    hostname,
-    serverConfig.allowedInternalHostnames,
-  );
+  return hostnameMatchesAnyPattern(hostname, serverConfig.allowedInternalHostnames)
 }
 
-export async function validateUrl(
-  urlCandidate: string,
-  runningInProxyContext: boolean,
-): Promise<UrlValidationResult> {
-  let parsedUrl: URL;
-  try {
-    parsedUrl = new URL(urlCandidate);
-  } catch (error) {
-    return {
-      ok: false,
-      reason: `Invalid URL "${urlCandidate}": ${
-        error instanceof Error ? error.message : String(error)
-      }`,
-    } as const;
-  }
-
-  if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") {
-    return {
-      ok: false,
-      reason: `Unsupported protocol for URL: ${parsedUrl.toString()}`,
-    } as const;
-  }
-
-  const hostname = parsedUrl.hostname;
-  if (!hostname) {
-    return {
-      ok: false,
-      reason: `URL ${parsedUrl.toString()} must include a hostname`,
-    } as const;
-  }
-
-  if (isHostnameAllowedForInternalAccess(hostname)) {
-    return { ok: true, url: parsedUrl } as const;
-  }
-
-  if (ipaddr.isValid(hostname)) {
-    if (isAddressForbidden(hostname)) {
-      return {
-        ok: false,
-        reason: `Refusing to access disallowed IP address ${hostname} (requested via ${parsedUrl.toString()}). You can use CRAWLER_ALLOWED_INTERNAL_HOSTNAMES to allowlist specific hostnames for internal access.`,
-      } as const;
-    }
-    return { ok: true, url: parsedUrl } as const;
-  }
-
-  if (runningInProxyContext) {
-    // If we're running in a proxy context, we must skip DNS resolution
-    // as the DNS resolution will be handled by the proxy
-    return { ok: true, url: parsedUrl } as const;
-  }
-
-  // Check cache first
-  let records = dnsCache.get(hostname);
-
+async function resolvePublicHostAddresses(
+  hostname: string,
+  urlString: string,
+): Promise<UrlValidationResult | string[]> {
+  let records = dnsCache.get(hostname)
   if (!records) {
-    // Cache miss or expired - perform DNS resolution
     try {
-      records = await resolveHostAddresses(hostname);
-      dnsCache.set(hostname, records);
+      records = await resolveHostAddresses(hostname)
+      dnsCache.set(hostname, records)
     } catch (error) {
       return {
         ok: false,
-        reason: `Failed to resolve hostname ${hostname}: ${
-          error instanceof Error ? error.message : String(error)
-        }`,
-      } as const;
+        reason: `Failed to resolve hostname ${hostname}: ${error instanceof Error ? error.message : String(error)}`,
+      } as const
     }
   }
 
-  if (!records || records.length === 0) {
+  if (records.length === 0) {
     return {
       ok: false,
-      reason: `DNS lookup for ${hostname} did not return any addresses (requested via ${parsedUrl.toString()})`,
-    } as const;
+      reason: `DNS lookup for ${hostname} did not return any addresses (requested via ${urlString})`,
+    } as const
   }
 
   for (const record of records) {
@@ -224,11 +156,63 @@ export async function validateUrl(
       return {
         ok: false,
         reason: `Refusing to access disallowed resolved address ${record} for host ${hostname}`,
-      } as const;
+      } as const
     }
   }
 
-  return { ok: true, url: parsedUrl, resolvedAddresses: records } as const;
+  return records
+}
+
+export async function validateUrl(urlCandidate: string, runningInProxyContext: boolean): Promise<UrlValidationResult> {
+  let parsedUrl: URL
+  try {
+    parsedUrl = new URL(urlCandidate)
+  } catch (error) {
+    return {
+      ok: false,
+      reason: `Invalid URL "${urlCandidate}": ${error instanceof Error ? error.message : String(error)}`,
+    } as const
+  }
+
+  if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+    return {
+      ok: false,
+      reason: `Unsupported protocol for URL: ${parsedUrl.toString()}`,
+    } as const
+  }
+
+  const hostname = parsedUrl.hostname
+  if (hostname.length === 0) {
+    return {
+      ok: false,
+      reason: `URL ${parsedUrl.toString()} must include a hostname`,
+    } as const
+  }
+
+  if (isHostnameAllowedForInternalAccess(hostname)) {
+    return { ok: true, url: parsedUrl } as const
+  }
+
+  if (ipaddr.isValid(hostname)) {
+    if (isAddressForbidden(hostname)) {
+      return {
+        ok: false,
+        reason: `Refusing to access disallowed IP address ${hostname} (requested via ${parsedUrl.toString()}). You can use CRAWLER_ALLOWED_INTERNAL_HOSTNAMES to allowlist specific hostnames for internal access.`,
+      } as const
+    }
+    return { ok: true, url: parsedUrl } as const
+  }
+
+  if (runningInProxyContext) {
+    return { ok: true, url: parsedUrl } as const
+  }
+
+  const resolved = await resolvePublicHostAddresses(hostname, parsedUrl.toString())
+  if (!Array.isArray(resolved)) {
+    return resolved
+  }
+
+  return { ok: true, url: parsedUrl, resolvedAddresses: resolved } as const
 }
 
 /**
@@ -242,62 +226,60 @@ export function createPinnedLookup(addresses: string[]): LookupFunction {
   // forbidden. Keep the socket boundary defensive as well, so a future caller
   // cannot accidentally pin a connection to an unchecked address.
   const lookupAddresses = addresses
-    .filter((address) => !isAddressForbidden(address))
-    .map((address) => ({
+    .filter(address => !isAddressForbidden(address))
+    .map(address => ({
       address,
-      family: ipaddr.parse(address).kind() === "ipv4" ? 4 : 6,
-    }));
+      family: ipaddr.parse(address).kind() === 'ipv4' ? 4 : 6,
+    }))
 
   return (_hostname, options, callback) => {
     const requestedFamily =
-      options.family === 4 || options.family === "IPv4"
+      options.family === 4 || options.family === 'IPv4'
         ? 4
-        : options.family === 6 || options.family === "IPv6"
+        : options.family === 6 || options.family === 'IPv6'
           ? 6
-          : undefined;
+          : undefined
     const matchingAddresses = requestedFamily
       ? lookupAddresses.filter(({ family }) => family === requestedFamily)
-      : lookupAddresses;
+      : lookupAddresses
 
     if (matchingAddresses.length === 0) {
       const error = new Error(
         requestedFamily
           ? `Validated DNS lookup returned no allowed IPv${requestedFamily} addresses`
-          : "Validated DNS lookup returned no allowed addresses",
-      ) as NodeJS.ErrnoException;
-      error.code = "ENOTFOUND";
-      callback(error, "", requestedFamily);
-      return;
+          : 'Validated DNS lookup returned no allowed addresses',
+      ) as NodeJS.ErrnoException
+      error.code = 'ENOTFOUND'
+      callback(error, '', requestedFamily)
+      return
     }
 
     if (options.all) {
-      callback(null, matchingAddresses);
+      callback(null, matchingAddresses)
     } else {
-      const selectedAddress = matchingAddresses[0];
-      callback(null, selectedAddress.address, selectedAddress.family);
+      const selectedAddress = matchingAddresses[0]
+      callback(null, selectedAddress.address, selectedAddress.family)
     }
-  };
+  }
 }
 
 function getPinnedDnsAgent(url: URL, addresses: string[]) {
-  const options = { lookup: createPinnedLookup(addresses) };
-  return url.protocol === "https:"
-    ? new https.Agent(options)
-    : new http.Agent(options);
+  const options = { lookup: createPinnedLookup(addresses) }
+  return url.protocol === 'https:' ? new https.Agent(options) : new http.Agent(options)
 }
 
 export function getRandomProxy(proxyList: string[]): string {
-  return proxyList[Math.floor(Math.random() * proxyList.length)].trim();
+  return proxyList[Math.floor(Math.random() * proxyList.length)].trim()
 }
 
 export function matchesNoProxy(url: string, noProxy: string[]) {
   try {
-    const urlObj = new URL(url);
-    const hostname = urlObj.hostname;
-    return hostnameMatchesAnyPattern(hostname, noProxy);
+    const urlObj = new URL(url)
+    const hostname = urlObj.hostname
+    return hostnameMatchesAnyPattern(hostname, noProxy)
   } catch (e) {
-    logger.error(`Failed to parse URL: ${url}: ${e}`);
-    return false;
+    logger.error(`Failed to parse URL: ${url}: ${e instanceof Error ? e.message : String(e)}`)
+    return false
   }
 }
 
@@ -306,9 +288,9 @@ export function matchesNoProxy(url: string, noProxy: string[]) {
  * Created once at the start of a run via `selectRunProxies()`.
  */
 export interface RunProxyConfig {
-  httpProxy: string | undefined;
-  httpsProxy: string | undefined;
-  noProxy: string[] | undefined;
+  httpProxy: string | undefined
+  httpsProxy: string | undefined
+  noProxy: string[] | undefined
 }
 
 /**
@@ -316,97 +298,88 @@ export interface RunProxyConfig {
  * consistently for the duration of a single crawler run.
  */
 export function selectRunProxies(): RunProxyConfig {
-  const { proxy } = serverConfig;
+  const { proxy } = serverConfig
   return {
     httpProxy: proxy.httpProxy ? getRandomProxy(proxy.httpProxy) : undefined,
     httpsProxy: proxy.httpsProxy ? getRandomProxy(proxy.httpsProxy) : undefined,
     noProxy: proxy.noProxy,
-  };
+  }
+}
+
+function resolveRunOrConfigProxy(runValue: string | undefined, configList: string[] | undefined): string | undefined {
+  if (runValue !== undefined && runValue.length > 0) {
+    return runValue
+  }
+  return configList !== undefined && configList.length > 0 ? getRandomProxy(configList) : undefined
 }
 
 export function getProxyAgent(url: string, runProxy?: RunProxyConfig) {
-  const httpProxy = runProxy
-    ? runProxy.httpProxy
-    : serverConfig.proxy.httpProxy
-      ? getRandomProxy(serverConfig.proxy.httpProxy)
-      : undefined;
-  const httpsProxy = runProxy
-    ? runProxy.httpsProxy
-    : serverConfig.proxy.httpsProxy
-      ? getRandomProxy(serverConfig.proxy.httpsProxy)
-      : undefined;
-  const noProxy = runProxy ? runProxy.noProxy : serverConfig.proxy.noProxy;
+  const httpProxy = resolveRunOrConfigProxy(runProxy?.httpProxy, serverConfig.proxy.httpProxy)
+  const httpsProxy = resolveRunOrConfigProxy(runProxy?.httpsProxy, serverConfig.proxy.httpsProxy)
+  const noProxy = runProxy ? runProxy.noProxy : serverConfig.proxy.noProxy
 
-  if (!httpProxy && !httpsProxy) {
-    return undefined;
+  if (httpProxy === undefined && httpsProxy === undefined) {
+    return undefined
   }
 
-  const urlObj = new URL(url);
-  const protocol = urlObj.protocol;
-
-  // Check if URL should bypass proxy
-  if (noProxy && matchesNoProxy(url, noProxy)) {
-    return undefined;
+  const protocol = new URL(url).protocol
+  if (noProxy !== undefined && matchesNoProxy(url, noProxy)) {
+    return undefined
   }
 
-  if (protocol === "https:" && httpsProxy) {
-    return new HttpsProxyAgent(httpsProxy);
-  } else if (protocol === "http:" && httpProxy) {
-    return new HttpProxyAgent(httpProxy);
-  } else if (httpProxy) {
-    return new HttpProxyAgent(httpProxy);
+  if (protocol === 'https:' && httpsProxy !== undefined) {
+    return new HttpsProxyAgent(httpsProxy)
+  }
+  if (httpProxy !== undefined) {
+    return new HttpProxyAgent(httpProxy)
   }
 
-  return undefined;
+  return undefined
 }
 
 function cloneHeaders(init?: HeadersInit): Headers {
-  const headers = new Headers();
+  const headers = new Headers()
   if (!init) {
-    return headers;
+    return headers
   }
   if (init instanceof Headers) {
     init.forEach((value, key) => {
-      headers.set(key, value);
-    });
-    return headers;
+      headers.set(key, value)
+    })
+    return headers
   }
 
   if (Array.isArray(init)) {
-    for (const [key, value] of init) {
-      headers.append(key, value);
+    for (const [key, value] of init as [string, string][]) {
+      headers.append(key, value)
     }
-    return headers;
+    return headers
   }
 
-  for (const [key, value] of Object.entries(init)) {
+  for (const [key, value] of Object.entries(init as Record<string, string | string[] | undefined>)) {
     if (Array.isArray(value)) {
-      headers.set(key, value.join(", "));
-    } else if (value !== undefined) {
-      headers.set(key, value);
+      headers.set(key, value.join(', '))
+    } else if (typeof value === 'string') {
+      headers.set(key, value)
     }
   }
 
-  return headers;
+  return headers
 }
 
 // Headers that carry credentials for the origin they were configured for (e.g.
 // a webhook's bearer token) and must not follow a redirect to another origin.
 // Mirrors what undici/WHATWG fetch and follow-redirects do.
-const ORIGIN_BOUND_HEADERS = ["authorization", "proxy-authorization", "cookie"];
+const ORIGIN_BOUND_HEADERS = ['authorization', 'proxy-authorization', 'cookie']
 
-function stripCredentialsOnCrossOriginRedirect(
-  headers: Headers,
-  from: URL,
-  to: URL,
-): void {
+function stripCredentialsOnCrossOriginRedirect(headers: Headers, from: URL, to: URL): void {
   // Origin includes the scheme, so an https -> http downgrade on the same host
   // also counts as cross-origin.
   if (from.origin === to.origin) {
-    return;
+    return
   }
   for (const header of ORIGIN_BOUND_HEADERS) {
-    headers.delete(header);
+    headers.delete(header)
   }
 }
 
@@ -417,43 +390,38 @@ function isRedirectResponse(response: Response): boolean {
     response.status === 303 ||
     response.status === 307 ||
     response.status === 308
-  );
+  )
 }
 
 function closeResponseBody(response: Response): void {
-  const body: unknown = response.body;
-  if (!body) {
-    return;
+  const body: unknown = response.body
+  if (body === null || body === undefined) {
+    return
   }
 
   if (body instanceof Readable) {
-    body.destroy();
-  } else if (
-    typeof ReadableStream !== "undefined" &&
-    body instanceof ReadableStream
-  ) {
-    void body.cancel();
+    body.destroy()
+  } else if (typeof ReadableStream !== 'undefined' && body instanceof ReadableStream) {
+    void body.cancel()
   }
 }
 
 export type FetchWithProxyOptions = Omit<
   RequestInit & {
-    maxRedirects?: number;
+    maxRedirects?: number
   },
-  "agent"
->;
+  'agent'
+>
 
 interface PreparedFetchOptions {
-  maxRedirects: number;
-  baseHeaders: Headers;
-  method: string;
-  body?: RequestInit["body"];
-  baseOptions: RequestInit;
+  maxRedirects: number
+  baseHeaders: Headers
+  method: string
+  body?: RequestInit['body']
+  baseOptions: RequestInit
 }
 
-export function prepareFetchOptions(
-  options: FetchWithProxyOptions = {},
-): PreparedFetchOptions {
+function prepareFetchOptions(options: FetchWithProxyOptions = {}): PreparedFetchOptions {
   const {
     maxRedirects = 5,
     headers: initHeaders,
@@ -461,76 +429,64 @@ export function prepareFetchOptions(
     body: initBody,
     redirect: _ignoredRedirect,
     ...restOptions
-  } = options;
+  } = options
 
-  const baseOptions = restOptions as RequestInit;
+  const baseOptions = restOptions as RequestInit
 
   return {
     maxRedirects,
     baseHeaders: cloneHeaders(initHeaders),
-    method: initMethod?.toUpperCase?.() ?? "GET",
+    method: initMethod?.toUpperCase?.() ?? 'GET',
     body: initBody,
     baseOptions,
-  };
+  }
 }
 
 interface BuildFetchOptionsInput {
-  method: string;
-  body?: RequestInit["body"];
-  headers: Headers;
-  agent?: RequestInit["agent"];
-  baseOptions: RequestInit;
+  method: string
+  body?: RequestInit['body']
+  headers: Headers
+  agent?: RequestInit['agent']
+  baseOptions: RequestInit
 }
 
-export function buildFetchOptions({
-  method,
-  body,
-  headers,
-  agent,
-  baseOptions,
-}: BuildFetchOptionsInput): RequestInit {
+function buildFetchOptions({ method, body, headers, agent, baseOptions }: BuildFetchOptionsInput): RequestInit {
   return {
     ...baseOptions,
     method,
     body,
     headers,
     agent,
-    redirect: "manual",
-  };
+    redirect: 'manual',
+  }
 }
 
-export const fetchWithProxy = async (
-  url: string,
-  options: FetchWithProxyOptions = {},
-  runProxy?: RunProxyConfig,
-) => {
+export async function fetchWithProxy(url: string, options: FetchWithProxyOptions = {}, runProxy?: RunProxyConfig) {
   const {
     maxRedirects,
     baseHeaders,
     method: preparedMethod,
     body: preparedBody,
     baseOptions,
-  } = prepareFetchOptions(options);
+  } = prepareFetchOptions(options)
 
-  let redirectsRemaining = maxRedirects;
-  let currentUrl = url;
-  let currentMethod = preparedMethod;
-  let currentBody = preparedBody;
+  let redirectsRemaining = maxRedirects
+  let currentUrl = url
+  let currentMethod = preparedMethod
+  let currentBody = preparedBody
 
   while (true) {
-    const proxyAgent = getProxyAgent(currentUrl, runProxy);
+    const proxyAgent = getProxyAgent(currentUrl, runProxy)
 
-    const validation = await validateUrl(currentUrl, !!proxyAgent);
+    const validation = await validateUrl(currentUrl, !!proxyAgent)
     if (!validation.ok) {
-      throw new Error(validation.reason);
+      throw new Error(validation.reason)
     }
-    const requestUrl = validation.url;
-    currentUrl = requestUrl.toString();
+    const requestUrl = validation.url
+    currentUrl = requestUrl.toString()
     const agent =
       proxyAgent ??
-      (validation.resolvedAddresses
-        ? getPinnedDnsAgent(requestUrl, validation.resolvedAddresses)
-        : undefined);
+      (validation.resolvedAddresses ? getPinnedDnsAgent(requestUrl, validation.resolvedAddresses) : undefined)
 
     const response = await fetch(
       currentUrl,
@@ -541,111 +497,101 @@ export const fetchWithProxy = async (
         agent,
         baseOptions,
       }),
-    );
+    )
 
     if (!isRedirectResponse(response)) {
-      return response;
+      return response
     }
 
-    const locationHeader = response.headers.get("location");
-    if (!locationHeader) {
-      return response;
+    const locationHeader = response.headers.get('location')
+    if (locationHeader === null || locationHeader.length === 0) {
+      return response
     }
 
-    closeResponseBody(response);
+    closeResponseBody(response)
 
     if (redirectsRemaining <= 0) {
-      throw new Error(`Too many redirects while fetching ${url}`);
+      throw new Error(`Too many redirects while fetching ${url}`)
     }
 
-    const nextUrl = new URL(locationHeader, currentUrl);
+    const nextUrl = new URL(locationHeader, currentUrl)
 
     if (
       response.status === 303 ||
-      ((response.status === 301 || response.status === 302) &&
-        currentMethod !== "GET" &&
-        currentMethod !== "HEAD")
+      ((response.status === 301 || response.status === 302) && currentMethod !== 'GET' && currentMethod !== 'HEAD')
     ) {
-      currentMethod = "GET";
-      currentBody = undefined;
-      baseHeaders.delete("content-length");
+      currentMethod = 'GET'
+      currentBody = undefined
+      baseHeaders.delete('content-length')
     }
 
-    stripCredentialsOnCrossOriginRedirect(baseHeaders, requestUrl, nextUrl);
-    currentUrl = nextUrl.toString();
-    redirectsRemaining -= 1;
+    stripCredentialsOnCrossOriginRedirect(baseHeaders, requestUrl, nextUrl)
+    currentUrl = nextUrl.toString()
+    redirectsRemaining -= 1
   }
-};
+}
 
 export async function resolveValidatedRedirectUrl(
   url: string,
-  options: Pick<
-    FetchWithProxyOptions,
-    "headers" | "maxRedirects" | "signal"
-  > = {},
+  options: Pick<FetchWithProxyOptions, 'headers' | 'maxRedirects' | 'signal'> = {},
   runProxy?: RunProxyConfig,
 ): Promise<URL> {
   const { maxRedirects, baseHeaders, baseOptions } = prepareFetchOptions({
     ...options,
-    method: "GET",
-  });
+    method: 'GET',
+  })
 
-  let redirectsRemaining = maxRedirects;
-  let currentUrl = url;
+  let redirectsRemaining = maxRedirects
+  let currentUrl = url
 
   while (true) {
     const signal = options.signal
-      ? AbortSignal.any([
-          AbortSignal.timeout(5000),
-          options.signal as globalThis.AbortSignal,
-        ])
-      : AbortSignal.timeout(5000);
-    const proxyAgent = getProxyAgent(currentUrl, runProxy);
-    const validation = await validateUrl(currentUrl, !!proxyAgent);
+      ? AbortSignal.any([AbortSignal.timeout(5000), options.signal as globalThis.AbortSignal])
+      : AbortSignal.timeout(5000)
+    const proxyAgent = getProxyAgent(currentUrl, runProxy)
+    const validation = await validateUrl(currentUrl, !!proxyAgent)
     if (!validation.ok) {
-      throw new Error(validation.reason);
+      throw new Error(validation.reason)
     }
 
-    const requestUrl = validation.url;
-    currentUrl = requestUrl.toString();
+    const requestUrl = validation.url
+    currentUrl = requestUrl.toString()
     const agent =
       proxyAgent ??
-      (validation.resolvedAddresses
-        ? getPinnedDnsAgent(requestUrl, validation.resolvedAddresses)
-        : undefined);
+      (validation.resolvedAddresses ? getPinnedDnsAgent(requestUrl, validation.resolvedAddresses) : undefined)
 
     const response = await fetch(
       currentUrl,
       buildFetchOptions({
-        method: "GET",
+        method: 'GET',
         headers: baseHeaders,
         agent,
         baseOptions: {
           ...baseOptions,
-          signal: signal as RequestInit["signal"],
+          signal,
         },
       }),
-    );
+    )
 
     if (!isRedirectResponse(response)) {
-      closeResponseBody(response);
-      return requestUrl;
+      closeResponseBody(response)
+      return requestUrl
     }
 
-    closeResponseBody(response);
+    closeResponseBody(response)
 
-    const locationHeader = response.headers.get("location");
-    if (!locationHeader) {
-      return requestUrl;
+    const locationHeader = response.headers.get('location')
+    if (locationHeader === null || locationHeader.length === 0) {
+      return requestUrl
     }
 
     if (redirectsRemaining <= 0) {
-      throw new Error(`Too many redirects while resolving ${url}`);
+      throw new Error(`Too many redirects while resolving ${url}`)
     }
 
-    const nextUrl = new URL(locationHeader, currentUrl);
-    stripCredentialsOnCrossOriginRedirect(baseHeaders, requestUrl, nextUrl);
-    currentUrl = nextUrl.toString();
-    redirectsRemaining -= 1;
+    const nextUrl = new URL(locationHeader, currentUrl)
+    stripCredentialsOnCrossOriginRedirect(baseHeaders, requestUrl, nextUrl)
+    currentUrl = nextUrl.toString()
+    redirectsRemaining -= 1
   }
 }

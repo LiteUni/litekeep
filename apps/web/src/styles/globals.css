@@ -1,0 +1,566 @@
+@import 'tailwindcss';
+@import './tokens.css';
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme inline {
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-surface-elevated: var(--surface-elevated);
+  --color-surface-muted: var(--surface-muted);
+  --color-surface-hover: var(--surface-hover);
+  --color-border: var(--border);
+  --color-border-strong: var(--border-strong);
+  --color-text: var(--text);
+  --color-text-muted: var(--text-muted);
+  --color-text-subtle: var(--text-subtle);
+  --color-accent: var(--accent);
+  --color-accent-hover: var(--accent-hover);
+  --color-accent-fg: var(--accent-fg);
+  --color-accent-soft: var(--accent-soft);
+  --color-danger: var(--danger);
+  --color-danger-hover: var(--danger-hover);
+  --color-danger-fg: var(--danger-fg);
+  --color-danger-soft: var(--danger-soft);
+  --color-success: var(--success);
+  --color-success-soft: var(--success-soft);
+  --color-warning: var(--warning);
+  --color-warning-soft: var(--warning-soft);
+  --font-sans: var(--font-sans);
+  --font-serif: var(--font-serif);
+  --font-mono: var(--font-mono);
+}
+
+@layer base {
+  *,
+  *::before,
+  *::after {
+    box-sizing: border-box;
+    border-color: var(--border);
+  }
+
+  html {
+    background-color: var(--bg);
+    color: var(--text);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  body {
+    margin: 0;
+    min-height: 100dvh;
+    background-color: var(--bg);
+    color: var(--text);
+    line-height: 1.5;
+  }
+
+  button,
+  [role='button'],
+  summary,
+  select {
+    cursor: pointer;
+  }
+
+  button:disabled,
+  [aria-disabled='true'] {
+    cursor: not-allowed;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+
+  input,
+  textarea,
+  select {
+    font: inherit;
+    color: inherit;
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+@layer components {
+  /* Native dialog top-layer behavior and entry/exit choreography */
+  dialog.lk-dialog {
+    margin: auto;
+    width: calc(100vw - 2rem);
+    max-width: 32rem;
+    padding: 1.5rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-xl);
+    background-color: var(--surface-elevated);
+    color: var(--text);
+    box-shadow: var(--shadow-lg);
+    max-height: calc(100dvh - 2rem);
+    overflow: auto;
+    overscroll-behavior: contain;
+
+    opacity: 0;
+    transform: translateY(8px) scale(0.98);
+    transition:
+      opacity var(--t-overlay-out) var(--ease-in),
+      transform var(--t-overlay-out) var(--ease-in),
+      display var(--t-overlay-out) allow-discrete,
+      overlay var(--t-overlay-out) allow-discrete;
+  }
+
+  dialog.lk-dialog[open] {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    transition:
+      opacity var(--t-overlay) var(--ease-out),
+      transform var(--t-overlay) var(--ease-out),
+      display var(--t-overlay) allow-discrete,
+      overlay var(--t-overlay) allow-discrete;
+
+    @starting-style {
+      opacity: 0;
+      transform: translateY(8px) scale(0.98);
+    }
+  }
+
+  dialog.lk-dialog[data-closing='true'] {
+    opacity: 0;
+    transform: translateY(6px) scale(0.98);
+    transition:
+      opacity var(--t-overlay-out) var(--ease-in),
+      transform var(--t-overlay-out) var(--ease-in);
+  }
+
+  dialog.lk-dialog::backdrop {
+    background-color: var(--backdrop);
+    backdrop-filter: blur(2px);
+    overflow: hidden;
+    overscroll-behavior: contain;
+    opacity: 0;
+    transition:
+      opacity var(--t-overlay-out) var(--ease-in),
+      display var(--t-overlay-out) allow-discrete,
+      overlay var(--t-overlay-out) allow-discrete;
+  }
+
+  dialog.lk-dialog[open]::backdrop {
+    opacity: 1;
+    transition:
+      opacity var(--t-overlay) var(--ease-out),
+      display var(--t-overlay) allow-discrete,
+      overlay var(--t-overlay) allow-discrete;
+
+    @starting-style {
+      opacity: 0;
+    }
+  }
+
+  dialog.lk-dialog[data-closing='true']::backdrop {
+    opacity: 0;
+    transition: opacity var(--t-overlay-out) var(--ease-in);
+  }
+
+  /* Mobile drawer dialog slides from the inline start edge */
+  dialog.lk-drawer {
+    position: fixed;
+    inset: 0 auto 0 0;
+    margin: 0;
+    height: 100dvh;
+    max-height: 100dvh;
+    width: min(20rem, calc(100vw - 2.5rem));
+    border: 0;
+    border-inline-end: 1px solid var(--border);
+    border-radius: 0;
+    background-color: var(--surface);
+    color: var(--text);
+    box-shadow: var(--shadow-lg);
+    padding: 0;
+    overflow: auto;
+    overscroll-behavior: contain;
+
+    opacity: 0;
+    transform: translateX(-100%);
+    transition:
+      opacity var(--t-overlay-out) var(--ease-in),
+      transform var(--t-overlay-out) var(--ease-in),
+      display var(--t-overlay-out) allow-discrete,
+      overlay var(--t-overlay-out) allow-discrete;
+  }
+
+  dialog.lk-drawer[open] {
+    opacity: 1;
+    transform: translateX(0);
+    transition:
+      opacity var(--t-overlay) var(--ease-out),
+      transform var(--t-overlay) var(--ease-out),
+      display var(--t-overlay) allow-discrete,
+      overlay var(--t-overlay) allow-discrete;
+
+    @starting-style {
+      opacity: 0;
+      transform: translateX(-100%);
+    }
+  }
+
+  dialog.lk-drawer[data-closing='true'] {
+    opacity: 0;
+    transform: translateX(-100%);
+    transition:
+      opacity var(--t-overlay-out) var(--ease-in),
+      transform var(--t-overlay-out) var(--ease-in);
+  }
+
+  dialog.lk-drawer::backdrop {
+    background-color: var(--backdrop);
+    overflow: hidden;
+    overscroll-behavior: contain;
+    opacity: 0;
+    transition:
+      opacity var(--t-overlay-out) var(--ease-in),
+      display var(--t-overlay-out) allow-discrete,
+      overlay var(--t-overlay-out) allow-discrete;
+  }
+
+  dialog.lk-drawer[open]::backdrop {
+    opacity: 1;
+    transition:
+      opacity var(--t-overlay) var(--ease-out),
+      display var(--t-overlay) allow-discrete,
+      overlay var(--t-overlay) allow-discrete;
+
+    @starting-style {
+      opacity: 0;
+    }
+  }
+
+  dialog.lk-drawer[data-closing='true']::backdrop {
+    opacity: 0;
+    transition: opacity var(--t-overlay-out) var(--ease-in);
+  }
+
+  /* Native popover panels */
+  .lk-popover[popover] {
+    inset: auto;
+    margin: 0;
+    padding: 0;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    background-color: var(--surface-elevated);
+    color: var(--text);
+    box-shadow: var(--shadow-md);
+    overflow-x: hidden;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    max-width: calc(100vw - 1rem);
+    max-height: calc(100dvh - 1rem);
+
+    opacity: 0;
+    transform: translateY(-4px) scale(0.98);
+    transition:
+      opacity var(--t-panel-out) var(--ease-in),
+      transform var(--t-panel-out) var(--ease-in),
+      display var(--t-panel-out) allow-discrete,
+      overlay var(--t-panel-out) allow-discrete;
+  }
+
+  .lk-popover[popover]:popover-open {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    transition:
+      opacity var(--t-panel) var(--ease-out),
+      transform var(--t-panel) var(--ease-out),
+      display var(--t-panel) allow-discrete,
+      overlay var(--t-panel) allow-discrete;
+
+    @starting-style {
+      opacity: 0;
+      transform: translateY(-4px) scale(0.98);
+    }
+  }
+
+  .lk-popover-panel[popover] {
+    min-width: 13rem;
+    padding: 0.75rem;
+  }
+
+  .lk-dropdown-panel[popover] {
+    min-width: 11rem;
+    padding: 0.25rem;
+  }
+
+  /* Top-layer toast stack */
+  .lk-toast-region[popover] {
+    inset: auto 1rem 1rem auto;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    overflow: visible;
+    pointer-events: none;
+    max-width: min(24rem, calc(100vw - 2rem));
+  }
+
+  @media (max-width: 639px) {
+    .lk-toast-region[popover] {
+      inset: auto 0.75rem 4.75rem 0.75rem;
+      max-width: none;
+    }
+  }
+
+  .lk-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    border-radius: 9999px;
+    border-width: 1px;
+    padding: 0.125rem 0.5rem;
+    font-size: 0.75rem;
+    line-height: 1.25;
+    font-weight: 500;
+    white-space: nowrap;
+  }
+
+  /* Fluid hover highlight pill for grouped sidebar/nav tracks */
+  [data-fluid-hover] {
+    position: relative;
+  }
+
+  [data-fluid-hover]::before {
+    content: '';
+    position: absolute;
+    top: var(--fh-top, 0px);
+    left: var(--fh-left, 0px);
+    width: var(--fh-width, 0px);
+    height: var(--fh-height, 0px);
+    border-radius: var(--radius-md);
+    background-color: var(--surface-hover);
+    opacity: var(--fh-opacity, 0);
+    pointer-events: none;
+    z-index: 0;
+    transition:
+      top var(--t-panel) var(--ease-out),
+      left var(--t-panel) var(--ease-out),
+      width var(--t-panel) var(--ease-out),
+      height var(--t-panel) var(--ease-out),
+      opacity var(--t-snap) var(--ease-out);
+  }
+
+  [data-fluid-hover] > * {
+    position: relative;
+    z-index: 1;
+  }
+
+  /* Prevent nav layout shift when font-weight changes on active items */
+  .lk-weight-stable {
+    display: inline-flex;
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .lk-weight-stable::after {
+    content: attr(data-text);
+    height: 0;
+    visibility: hidden;
+    overflow: hidden;
+    user-select: none;
+    pointer-events: none;
+    font-weight: 600;
+  }
+
+  /* Pressable button micro-feedback */
+  .lk-pressable {
+    transition:
+      background-color var(--t-snap) var(--ease-out),
+      color var(--t-snap) var(--ease-out),
+      border-color var(--t-snap) var(--ease-out),
+      transform var(--t-snap) var(--ease-out),
+      box-shadow var(--t-snap) var(--ease-out);
+  }
+
+  .lk-pressable:active:not(:disabled) {
+    transform: scale(0.98);
+  }
+
+  /* Native checkbox styled cleanly as a switch */
+  .lk-switch {
+    appearance: none;
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    flex-shrink: 0;
+    width: 2.375rem;
+    height: 1.375rem;
+    border-radius: var(--radius-full);
+    background-color: var(--border-strong);
+    border: 1px solid transparent;
+    cursor: pointer;
+    transition:
+      background-color var(--t-panel) var(--ease-out),
+      border-color var(--t-snap) var(--ease-out);
+  }
+
+  .lk-switch::before {
+    content: '';
+    width: 1rem;
+    height: 1rem;
+    border-radius: var(--radius-full);
+    background-color: var(--surface);
+    box-shadow: var(--shadow-sm);
+    transform: translateX(0.125rem);
+    transition: transform var(--t-panel) var(--ease-spring);
+  }
+
+  .lk-switch:checked {
+    background-color: var(--accent);
+  }
+
+  .lk-switch:checked::before {
+    background-color: var(--accent-fg);
+    transform: translateX(1.125rem);
+  }
+
+  .lk-switch:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
+  /* Form validation cue only after user interaction */
+  .lk-field-input:user-invalid {
+    border-color: var(--danger);
+  }
+
+  /* Prose typography for markdown and reader views */
+  .lk-prose {
+    color: var(--text);
+    line-height: 1.7;
+    overflow-wrap: anywhere;
+  }
+
+  .lk-prose :is(h1, h2, h3, h4) {
+    font-weight: 650;
+    letter-spacing: -0.015em;
+    line-height: 1.3;
+    margin-top: 1.5em;
+    margin-bottom: 0.5em;
+  }
+
+  .lk-prose h1 {
+    font-size: 1.625rem;
+  }
+
+  .lk-prose h2 {
+    font-size: 1.3125rem;
+  }
+
+  .lk-prose h3 {
+    font-size: 1.125rem;
+  }
+
+  .lk-prose > :first-child {
+    margin-top: 0;
+  }
+
+  .lk-prose :is(p, ul, ol, blockquote, pre, table) {
+    margin-bottom: 1em;
+  }
+
+  .lk-prose ul {
+    list-style: disc;
+    padding-inline-start: 1.5em;
+  }
+
+  .lk-prose ol {
+    list-style: decimal;
+    padding-inline-start: 1.5em;
+  }
+
+  .lk-prose a {
+    color: var(--accent);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+
+  .lk-prose blockquote {
+    border-inline-start: 3px solid var(--border-strong);
+    padding-inline-start: 1em;
+    color: var(--text-muted);
+  }
+
+  .lk-prose code {
+    font-family: var(--font-mono);
+    font-size: 0.875em;
+    background-color: var(--surface-muted);
+    padding: 0.125em 0.35em;
+    border-radius: 4px;
+  }
+
+  .lk-prose pre {
+    background-color: var(--surface-muted);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    padding: 0.875rem 1rem;
+    overflow-x: auto;
+  }
+
+  .lk-prose pre code {
+    background: transparent;
+    padding: 0;
+  }
+
+  .lk-prose img {
+    max-width: 100%;
+    height: auto;
+    border-radius: var(--radius-md);
+  }
+
+  .lk-prose table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.9375rem;
+  }
+
+  .lk-prose :is(th, td) {
+    border: 1px solid var(--border);
+    padding: 0.5rem 0.75rem;
+    text-align: start;
+  }
+
+  .lk-prose th {
+    background-color: var(--surface-muted);
+    font-weight: 600;
+  }
+
+  .lk-spin {
+    animation: lk-spin 0.75s linear infinite;
+  }
+
+  .lk-skeleton {
+    background-color: var(--surface-muted);
+    border-radius: var(--radius-md);
+    animation: lk-pulse 1.5s var(--ease-out) infinite;
+  }
+}
+
+@keyframes lk-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes lk-pulse {
+  50% {
+    opacity: 0.5;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

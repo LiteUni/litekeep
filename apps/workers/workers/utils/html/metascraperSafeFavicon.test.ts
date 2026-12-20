@@ -1,13 +1,12 @@
-import metascraper from "metascraper";
-import { describe, expect, test } from "vitest";
+import metascraper from 'metascraper'
+import { describe, expect, it } from 'vitest'
+import metascraperSafeFavicon from './metascraperSafeFavicon'
 
-import metascraperSafeFavicon from "./metascraperSafeFavicon";
-
-describe("metascraperSafeFavicon", () => {
-  test("returns favicon candidates discovered by the upstream plugin without fetching them", async () => {
-    const parser = metascraper([metascraperSafeFavicon()]);
+describe('metascraperSafeFavicon', () => {
+  it('returns favicon candidates discovered by the upstream plugin without fetching them', async () => {
+    const parser = metascraper([metascraperSafeFavicon()])
     const meta = await parser({
-      url: "https://example.com/articles/one",
+      url: 'https://example.com/articles/one',
       html: `
         <html>
           <head>
@@ -17,8 +16,8 @@ describe("metascraperSafeFavicon", () => {
         </html>
       `,
       validateUrl: false,
-    });
+    })
 
-    expect(meta.logo).toBe("https://example.com/icon-256.png");
-  });
-});
+    expect(meta.logo).toBe('https://example.com/icon-256.png')
+  })
+})

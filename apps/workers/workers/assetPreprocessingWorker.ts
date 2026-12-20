@@ -1,13 +1,7 @@
-import { and, eq } from "drizzle-orm";
-
-import type { AssetPreprocessingRequest } from "@karakeep/shared-server";
-import { db } from "@karakeep/db";
-import {
-  assets,
-  AssetTypes,
-  bookmarkAssets,
-  bookmarks,
-} from "@karakeep/db/schema";
+import type { AssetJob, AssetProcessor, PdfSteps, PdfText, StepResult } from './assetPreprocessing/common'
+import type { AssetPreprocessingRequest } from '@liteuni/litekeep-core'
+import type { DequeuedJob, EnqueueOptions } from '@liteuni/litekeep-shared/queueing'
+import type { Buffer } from 'node:buffer'
 import {
   addLogFields,
   AssetPreprocessingQueue,
@@ -19,116 +13,82 @@ import {
   saveAsset,
   StorageQuotaError,
   triggerSearchReindex,
-} from "@karakeep/shared-server";
-import serverConfig from "@karakeep/shared/config";
-import { InferenceClientFactory } from "@karakeep/shared/inference";
-import logger from "@karakeep/shared/logger";
-import { buildOCRPrompt } from "@karakeep/shared/prompts";
-import {
-  DequeuedJob,
-  EnqueueOptions,
-  getQueueClient,
-} from "@karakeep/shared/queueing";
-
-import type {
-  AssetJob,
-  AssetProcessor,
-  PdfSteps,
-  PdfText,
-  StepResult,
-} from "./assetPreprocessing/common";
-import { AssetProcessorUnavailableError } from "./assetPreprocessing/common";
-import { workerStatsCounter } from "../metrics";
-import { withWorkerEventLog, withWorkerTracing } from "../workerTracing";
-import { localAssetProcessor } from "./assetPreprocessing/localAssetProcessor";
-import { remoteAssetProcessor } from "./assetPreprocessing/remoteAssetProcessor";
+} from '@liteuni/litekeep-core'
+import { db } from '@liteuni/litekeep-db'
+import { assets, AssetTypes, bookmarkAssets, bookmarks } from '@liteuni/litekeep-db/schema'
+import serverConfig from '@liteuni/litekeep-shared/config'
+import { buildOCRPrompt, InferenceClientFactory } from '@liteuni/litekeep-shared/inference'
+import logger from '@liteuni/litekeep-shared/logger'
+import { getQueueClient } from '@liteuni/litekeep-shared/queueing'
+import { and, eq } from 'drizzle-orm'
+import { workerStatsCounter } from '../metrics'
+import { withWorkerEventLog, withWorkerTracing } from '../workerTracing'
+import { AssetProcessorUnavailableError } from './assetPreprocessing/common'
+import { localAssetProcessor } from './assetPreprocessing/localAssetProcessor'
+import { remoteAssetProcessor } from './assetPreprocessing/remoteAssetProcessor'
 
 // The PDF parsing, PDF screenshots and OCR (but not the LLM OCR) happen on the
 // remote sandbox when there's one.
-const assetProcessor: AssetProcessor = serverConfig.sandbox.url
-  ? remoteAssetProcessor
-  : localAssetProcessor;
+const assetProcessor: AssetProcessor =
+  serverConfig.sandbox.url !== undefined && serverConfig.sandbox.url.length > 0
+    ? remoteAssetProcessor
+    : localAssetProcessor
 
 export class AssetPreprocessingWorker {
   static async build() {
-    logger.info("Starting asset preprocessing worker ...");
-    const worker =
-      (await getQueueClient())!.createRunner<AssetPreprocessingRequest>(
-        AssetPreprocessingQueue,
-        {
-          run: withWorkerTracing(
-            "assetPreprocessingWorker.run",
-            withWorkerEventLog("assetPreprocessingWorker.run", run),
-          ),
-          onComplete: async (job) => {
-            workerStatsCounter.labels("assetPreprocessing", "completed").inc();
-            const jobId = job.id;
-            logger.info(
-              `[assetPreprocessing][${jobId}] Completed successfully`,
-            );
-            return Promise.resolve();
-          },
-          onError: async (job) => {
-            workerStatsCounter.labels("assetPreProcessing", "failed").inc();
-            if (job.numRetriesLeft == 0) {
-              workerStatsCounter
-                .labels("assetPreProcessing", "failed_permanent")
-                .inc();
-            }
-            const jobId = job.id;
-            logger.error(
-              `[assetPreprocessing][${jobId}] Asset preprocessing failed: ${job.error}\n${job.error.stack}`,
-            );
-
-            const bookmarkId = job.data?.bookmarkId;
-            if (bookmarkId && job.numRetriesLeft == 0) {
-              await db.transaction((tx) => {
-                tx.update(bookmarks)
-                  .set({
-                    taggingStatus: null,
-                  })
-                  .where(
-                    and(
-                      eq(bookmarks.id, bookmarkId),
-                      eq(bookmarks.taggingStatus, "pending"),
-                    ),
-                  )
-                  .run();
-                tx.update(bookmarks)
-                  .set({
-                    summarizationStatus: null,
-                  })
-                  .where(
-                    and(
-                      eq(bookmarks.id, bookmarkId),
-                      eq(bookmarks.summarizationStatus, "pending"),
-                    ),
-                  )
-                  .run();
-                tx.update(bookmarks)
-                  .set({
-                    embeddingStatus: null,
-                  })
-                  .where(
-                    and(
-                      eq(bookmarks.id, bookmarkId),
-                      eq(bookmarks.embeddingStatus, "pending"),
-                    ),
-                  )
-                  .run();
-              });
-            }
-            return Promise.resolve();
-          },
+    logger.info('Starting asset preprocessing worker ...')
+    const worker = (await getQueueClient()).createRunner<AssetPreprocessingRequest>(
+      AssetPreprocessingQueue,
+      {
+        run: withWorkerTracing('assetPreprocessingWorker.run', withWorkerEventLog('assetPreprocessingWorker.run', run)),
+        onComplete: async job => {
+          workerStatsCounter.labels('assetPreprocessing', 'completed').inc()
+          const jobId = job.id
+          logger.info(`[assetPreprocessing][${jobId}] Completed successfully`)
+          return Promise.resolve()
         },
-        {
-          concurrency: serverConfig.assetPreprocessing.numWorkers,
-          pollIntervalMs: 1000,
-          timeoutSecs: serverConfig.assetPreprocessing.jobTimeoutSec,
-        },
-      );
+        onError: async job => {
+          workerStatsCounter.labels('assetPreProcessing', 'failed').inc()
+          if (job.numRetriesLeft === 0) {
+            workerStatsCounter.labels('assetPreProcessing', 'failed_permanent').inc()
+          }
+          const jobId = job.id
+          logger.error(`[assetPreprocessing][${jobId}] Asset preprocessing failed: ${job.error}\n${job.error.stack}`)
 
-    return worker;
+          const bookmarkId = job.data?.bookmarkId
+          if (bookmarkId !== undefined && bookmarkId.length > 0 && job.numRetriesLeft === 0) {
+            db.transaction(tx => {
+              tx.update(bookmarks)
+                .set({
+                  taggingStatus: null,
+                })
+                .where(and(eq(bookmarks.id, bookmarkId), eq(bookmarks.taggingStatus, 'pending')))
+                .run()
+              tx.update(bookmarks)
+                .set({
+                  summarizationStatus: null,
+                })
+                .where(and(eq(bookmarks.id, bookmarkId), eq(bookmarks.summarizationStatus, 'pending')))
+                .run()
+              tx.update(bookmarks)
+                .set({
+                  embeddingStatus: null,
+                })
+                .where(and(eq(bookmarks.id, bookmarkId), eq(bookmarks.embeddingStatus, 'pending')))
+                .run()
+            })
+          }
+          return Promise.resolve()
+        },
+      },
+      {
+        concurrency: serverConfig.assetPreprocessing.numWorkers,
+        pollIntervalMs: 1000,
+        timeoutSecs: serverConfig.assetPreprocessing.jobTimeoutSec,
+      },
+    )
+
+    return worker
   }
 }
 
@@ -139,41 +99,52 @@ export class AssetPreprocessingWorker {
  * asset, so the job is retried once it's back.
  */
 function mustFailJob(job: AssetJob, e: unknown): boolean {
-  return job.abortSignal.aborted || e instanceof AssetProcessorUnavailableError;
+  return job.abortSignal.aborted || e instanceof AssetProcessorUnavailableError
 }
 
-async function readImageTextWithLLM(
-  job: AssetJob,
-  buffer: Buffer,
-  contentType: string,
-): Promise<string | null> {
-  const inferenceClient = InferenceClientFactory.build();
+async function readImageTextWithLLM(job: AssetJob, buffer: Buffer, contentType: string): Promise<string | null> {
+  const inferenceClient = InferenceClientFactory.build()
   if (!inferenceClient) {
     logger.warn(
-      "[assetPreprocessing] LLM OCR is enabled but no inference client is configured. Falling back to Tesseract.",
-    );
-    return assetProcessor.readImageText(job, buffer);
+      '[assetPreprocessing] LLM OCR is enabled but no inference client is configured. Falling back to Tesseract.',
+    )
+    return assetProcessor.readImageText(job, buffer)
   }
 
-  const base64 = buffer.toString("base64");
-  const prompt = buildOCRPrompt();
+  const base64 = buffer.toString('base64')
+  const prompt = buildOCRPrompt()
 
-  const response = await inferenceClient.inferFromImage(
-    prompt,
-    contentType,
-    base64,
-    {
-      schema: null,
-      abortSignal: job.abortSignal,
-    },
-  );
+  const response = await inferenceClient.inferFromImage(prompt, contentType, base64, {
+    schema: null,
+    abortSignal: job.abortSignal,
+  })
 
-  const extractedText = response.response.trim();
+  const extractedText = response.response.trim()
   if (!extractedText) {
-    return null;
+    return null
   }
 
-  return extractedText;
+  return extractedText
+}
+
+async function extractImageTextByEngine(job: AssetJob, asset: Buffer, contentType: string): Promise<string | null> {
+  const { jobId } = job
+  const useLlm = serverConfig.ocr.useLLM
+  logger.info(
+    useLlm
+      ? `[assetPreprocessing][${jobId}] Attempting to extract text from image using LLM OCR.`
+      : `[assetPreprocessing][${jobId}] Attempting to extract text from image using Tesseract.`,
+  )
+  try {
+    return useLlm ? await readImageTextWithLLM(job, asset, contentType) : await assetProcessor.readImageText(job, asset)
+  } catch (e) {
+    if (mustFailJob(job, e)) {
+      throw e
+    }
+    const label = useLlm ? 'Failed to read image text with LLM' : 'Failed to read image text'
+    logger.error(`[assetPreprocessing][${jobId}] ${label}: ${e instanceof Error ? e.message : String(e)}`)
+    return null
+  }
 }
 
 async function extractAndSaveImageText(
@@ -183,66 +154,33 @@ async function extractAndSaveImageText(
   bookmark: Bookmark,
   isFixMode: boolean,
 ): Promise<boolean> {
-  const { jobId } = job;
+  const { jobId } = job
   {
-    const alreadyHasText = !!bookmark.asset.content;
+    const alreadyHasText = bookmark.asset.content !== null && bookmark.asset.content.length > 0
     if (alreadyHasText && isFixMode) {
-      logger.info(
-        `[assetPreprocessing][${jobId}] Skipping image text extraction as it's already been extracted.`,
-      );
-      return false;
-    }
-  }
-  let imageText = null;
-
-  if (serverConfig.ocr.useLLM) {
-    logger.info(
-      `[assetPreprocessing][${jobId}] Attempting to extract text from image using LLM OCR.`,
-    );
-    try {
-      imageText = await readImageTextWithLLM(job, asset, contentType);
-    } catch (e) {
-      if (mustFailJob(job, e)) {
-        throw e;
-      }
-      logger.error(
-        `[assetPreprocessing][${jobId}] Failed to read image text with LLM: ${e}`,
-      );
-    }
-  } else {
-    logger.info(
-      `[assetPreprocessing][${jobId}] Attempting to extract text from image using Tesseract.`,
-    );
-    try {
-      imageText = await assetProcessor.readImageText(job, asset);
-    } catch (e) {
-      if (mustFailJob(job, e)) {
-        throw e;
-      }
-      logger.error(
-        `[assetPreprocessing][${jobId}] Failed to read image text: ${e}`,
-      );
+      logger.info(`[assetPreprocessing][${jobId}] Skipping image text extraction as it's already been extracted.`)
+      return false
     }
   }
 
-  if (!imageText) {
-    return false;
+  const imageText = await extractImageTextByEngine(job, asset, contentType)
+
+  if (imageText === null || imageText.length === 0) {
+    return false
   }
 
-  logger.info(
-    `[assetPreprocessing][${jobId}] Extracted ${imageText.length} characters from image.`,
-  );
+  logger.info(`[assetPreprocessing][${jobId}] Extracted ${imageText.length} characters from image.`)
   await db
     .update(bookmarkAssets)
     .set({
       content: imageText,
       metadata: null,
     })
-    .where(eq(bookmarkAssets.id, bookmark.id));
-  return true;
+    .where(eq(bookmarkAssets.id, bookmark.id))
+  return true
 }
 
-type Bookmark = NonNullable<Awaited<ReturnType<typeof getBookmark>>>;
+type Bookmark = NonNullable<Awaited<ReturnType<typeof getBookmark>>>
 
 async function extractAndSavePDFTextAndScreenshot(
   job: AssetJob,
@@ -250,98 +188,75 @@ async function extractAndSavePDFTextAndScreenshot(
   bookmark: Bookmark,
   isFixMode: boolean,
 ): Promise<boolean> {
-  const { jobId } = job;
-  const steps: PdfSteps = { text: true, screenshot: true };
-  if (isFixMode && bookmark.asset.content) {
-    logger.info(
-      `[assetPreprocessing][${jobId}] Skipping PDF text extraction as it's already been extracted.`,
-    );
-    steps.text = false;
+  const { jobId } = job
+  const steps: PdfSteps = { text: true, screenshot: true }
+  if (isFixMode && bookmark.asset.content !== null && bookmark.asset.content.length > 0) {
+    logger.info(`[assetPreprocessing][${jobId}] Skipping PDF text extraction as it's already been extracted.`)
+    steps.text = false
   }
-  if (
-    isFixMode &&
-    bookmark.assets.some((r) => r.assetType === AssetTypes.ASSET_SCREENSHOT)
-  ) {
-    logger.info(
-      `[assetPreprocessing][${jobId}] Skipping PDF screenshot generation as it's already been generated.`,
-    );
-    steps.screenshot = false;
+  if (isFixMode && bookmark.assets.some(r => r.assetType === AssetTypes.ASSET_SCREENSHOT)) {
+    logger.info(`[assetPreprocessing][${jobId}] Skipping PDF screenshot generation as it's already been generated.`)
+    steps.screenshot = false
   }
   if (!steps.text && !steps.screenshot) {
-    return false;
+    return false
   }
   logger.info(
     `[assetPreprocessing][${jobId}] Attempting to process the pdf (text: ${steps.text}, screenshot: ${steps.screenshot}).`,
-  );
-  let savedText = false;
-  let savedScreenshot = false;
+  )
+  let savedText = false
+  let savedScreenshot = false
   // Each result is saved as soon as it's ready, so the text doesn't wait for
   // the screenshot to render. The text comes first: it failing fails the job
   // before the screenshot is saved (or, locally, even rendered), as a
   // screenshot saved before that would be saved again on every retry.
   for await (const r of assetProcessor.processPdf(job, asset, steps)) {
-    if (r.step === "text") {
-      savedText = await savePDFText(job, bookmark, r.result);
+    if (r.step === 'text') {
+      savedText = await savePDFText(job, bookmark, r.result)
     } else {
-      savedScreenshot = await savePDFScreenshot(job, bookmark, r.result);
+      savedScreenshot = await savePDFScreenshot(job, bookmark, r.result)
     }
   }
-  return savedText || savedScreenshot;
+  return savedText || savedScreenshot
 }
 
-async function savePDFText(
-  job: AssetJob,
-  bookmark: Bookmark,
-  result: StepResult<PdfText>,
-): Promise<boolean> {
-  const { jobId } = job;
+async function savePDFText(job: AssetJob, bookmark: Bookmark, result: StepResult<PdfText>): Promise<boolean> {
+  const { jobId } = job
   if (!result.ok) {
-    throw new Error(result.error);
+    throw new Error(result.error)
   }
-  const { text, metadata } = result.value;
+  const { text, metadata } = result.value
   if (!text) {
     throw new Error(
       `[assetPreprocessing][${jobId}] PDF text is empty. Please make sure that the PDF includes text and not just images.`,
-    );
+    )
   }
-  logger.info(
-    `[assetPreprocessing][${jobId}] Extracted ${text.length} characters from pdf.`,
-  );
+  logger.info(`[assetPreprocessing][${jobId}] Extracted ${text.length} characters from pdf.`)
   await db
     .update(bookmarkAssets)
     .set({
       content: text,
       metadata: metadata ? JSON.stringify(metadata) : null,
     })
-    .where(eq(bookmarkAssets.id, bookmark.id));
-  return true;
+    .where(eq(bookmarkAssets.id, bookmark.id))
+  return true
 }
 
-async function savePDFScreenshot(
-  job: AssetJob,
-  bookmark: Bookmark,
-  result: StepResult<Buffer>,
-): Promise<boolean> {
-  const { jobId } = job;
+async function savePDFScreenshot(job: AssetJob, bookmark: Bookmark, result: StepResult<Buffer>): Promise<boolean> {
+  const { jobId } = job
   if (!result.ok) {
-    logger.error(
-      `[assetPreprocessing][${jobId}] Failed to generate PDF screenshot: ${result.error}`,
-    );
-    return false;
+    logger.error(`[assetPreprocessing][${jobId}] Failed to generate PDF screenshot: ${result.error}`)
+    return false
   }
-  const screenshot = result.value;
+  const screenshot = result.value
   try {
     // Check storage quota before inserting
-    const quotaApproved = await QuotaService.checkStorageQuota(
-      db,
-      bookmark.userId,
-      screenshot.byteLength,
-    );
+    const quotaApproved = await QuotaService.checkStorageQuota(db, bookmark.userId, screenshot.byteLength)
 
     // Store the screenshot
-    const assetId = newAssetId();
-    const fileName = "screenshot.png";
-    const contentType = "image/png";
+    const assetId = newAssetId()
+    const fileName = 'screenshot.png'
+    const contentType = 'image/png'
     await saveAsset({
       userId: bookmark.userId,
       assetId,
@@ -351,7 +266,7 @@ async function savePDFScreenshot(
         fileName,
       },
       quotaApproved,
-    });
+    })
 
     // Insert into database
     await db.insert(assets).values({
@@ -362,26 +277,22 @@ async function savePDFScreenshot(
       contentType,
       size: screenshot.byteLength,
       fileName,
-    });
+    })
 
-    logger.info(
-      `[assetPreprocessing][${jobId}] Successfully saved PDF screenshot to database`,
-    );
-    return true;
+    logger.info(`[assetPreprocessing][${jobId}] Successfully saved PDF screenshot to database`)
+    return true
   } catch (error) {
     if (mustFailJob(job, error)) {
-      throw error;
+      throw error
     }
     if (error instanceof StorageQuotaError) {
-      logger.warn(
-        `[assetPreprocessing][${jobId}] Skipping PDF screenshot due to quota exceeded: ${error.message}`,
-      );
-      return true; // Return true to indicate the job completed successfully, just skipped the asset
+      logger.warn(`[assetPreprocessing][${jobId}] Skipping PDF screenshot due to quota exceeded: ${error.message}`)
+      return true // Return true to indicate the job completed successfully, just skipped the asset
     }
     logger.error(
-      `[assetPreprocessing][${jobId}] Failed to save PDF screenshot: ${error}`,
-    );
-    return false;
+      `[assetPreprocessing][${jobId}] Failed to save PDF screenshot: ${error instanceof Error ? error.message : String(error)}`,
+    )
+    return false
   }
 }
 
@@ -392,15 +303,15 @@ async function getBookmark(bookmarkId: string) {
       asset: true,
       assets: true,
     },
-  });
+  })
 }
 
 async function run(req: DequeuedJob<AssetPreprocessingRequest>) {
-  const isFixMode = req.data.fixMode;
-  const jobId = req.id;
-  const job: AssetJob = { jobId, abortSignal: req.abortSignal };
-  const bookmarkId = req.data.bookmarkId;
-  addLogFields<"assetPreprocessingWorker.run">({ "bookmark.id": bookmarkId });
+  const isFixMode = req.data.fixMode
+  const jobId = req.id
+  const job: AssetJob = { jobId, abortSignal: req.abortSignal }
+  const bookmarkId = req.data.bookmarkId
+  addLogFields<'assetPreprocessingWorker.run'>({ 'bookmark.id': bookmarkId })
 
   const bookmark = await db.query.bookmarks.findFirst({
     where: eq(bookmarks.id, bookmarkId),
@@ -408,107 +319,84 @@ async function run(req: DequeuedJob<AssetPreprocessingRequest>) {
       asset: true,
       assets: true,
     },
-  });
+  })
 
-  logger.info(
-    `[assetPreprocessing][${jobId}] Starting an asset preprocessing job for bookmark with id "${bookmarkId}"`,
-  );
+  logger.info(`[assetPreprocessing][${jobId}] Starting an asset preprocessing job for bookmark with id "${bookmarkId}"`)
 
   if (!bookmark) {
-    throw new Error(`[assetPreprocessing][${jobId}] Bookmark not found`);
+    throw new Error(`[assetPreprocessing][${jobId}] Bookmark not found`)
   }
 
-  if (!bookmark.asset) {
-    throw new Error(
-      `[assetPreprocessing][${jobId}] Bookmark is not an asset (not an image or pdf)`,
-    );
+  if (bookmark.asset === null || bookmark.asset === undefined) {
+    throw new Error(`[assetPreprocessing][${jobId}] Bookmark is not an asset (not an image or pdf)`)
   }
 
   const { asset, metadata } = await readAsset({
     userId: bookmark.userId,
     assetId: bookmark.asset.assetId,
-  });
+  })
 
-  if (!asset) {
-    throw new Error(
-      `[assetPreprocessing][${jobId}] AssetId ${bookmark.asset.assetId} for bookmark ${bookmarkId} not found`,
-    );
-  }
+  addLogFields<'assetPreprocessingWorker.run'>({
+    'user.id': bookmark.userId,
+    'asset.type': bookmark.asset.assetType,
+    'asset.size': asset.length,
+    'asset.content_type': metadata.contentType,
+    'preprocessing.fix_mode': isFixMode,
+  })
 
-  addLogFields<"assetPreprocessingWorker.run">({
-    "user.id": bookmark.userId,
-    "asset.type": bookmark.asset.assetType,
-    "asset.size": asset.length,
-    "asset.content_type": metadata.contentType,
-    "preprocessing.fix_mode": isFixMode,
-  });
-
-  let anythingChanged = false;
+  let anythingChanged = false
   switch (bookmark.asset.assetType) {
-    case "image": {
-      const extractedText = await extractAndSaveImageText(
-        job,
-        asset,
-        metadata.contentType,
-        bookmark,
-        isFixMode,
-      );
-      anythingChanged ||= extractedText;
-      break;
+    case 'image': {
+      const extractedText = await extractAndSaveImageText(job, asset, metadata.contentType, bookmark, isFixMode)
+      anythingChanged ||= extractedText
+      break
     }
-    case "pdf": {
-      const extracted = await extractAndSavePDFTextAndScreenshot(
-        job,
-        asset,
-        bookmark,
-        isFixMode,
-      );
-      anythingChanged ||= extracted;
-      break;
+    case 'pdf': {
+      const extracted = await extractAndSavePDFTextAndScreenshot(job, asset, bookmark, isFixMode)
+      anythingChanged ||= extracted
+      break
     }
     default:
-      throw new Error(
-        `[assetPreprocessing][${jobId}] Unsupported bookmark type`,
-      );
+      throw new Error(`[assetPreprocessing][${jobId}] Unsupported bookmark type`)
   }
 
-  addLogFields<"assetPreprocessingWorker.run">({
-    "preprocessing.changed": anythingChanged,
-  });
+  addLogFields<'assetPreprocessingWorker.run'>({
+    'preprocessing.changed': anythingChanged,
+  })
 
   // Propagate priority to child jobs
   const enqueueOpts: EnqueueOptions = {
     priority: req.priority,
     groupId: bookmark.userId,
-  };
+  }
   if (!isFixMode || anythingChanged) {
     if (serverConfig.embedding.enableAutoIndexing) {
       await EmbeddingsQueue.enqueue(
         {
           bookmarkId,
-          type: "embed",
+          type: 'embed',
           runTaggingOnComplete: true,
         },
         enqueueOpts,
-      );
+      )
     } else {
       await OpenAIQueue.enqueue(
         {
           bookmarkId,
-          type: "tag",
+          type: 'tag',
         },
         enqueueOpts,
-      );
+      )
     }
     await OpenAIQueue.enqueue(
       {
         bookmarkId,
-        type: "summarize",
+        type: 'summarize',
       },
       enqueueOpts,
-    );
+    )
 
     // Update the search index
-    await triggerSearchReindex(bookmarkId, enqueueOpts);
+    await triggerSearchReindex(bookmarkId, enqueueOpts)
   }
 }

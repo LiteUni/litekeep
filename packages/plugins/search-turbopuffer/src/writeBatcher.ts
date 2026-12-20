@@ -1,18 +1,16 @@
-import type { Row } from "@turbopuffer/turbopuffer";
+import type { Row } from '@turbopuffer/turbopuffer'
 
-export type WriteFn = (
-  namespace: string,
-  upserts: Row[],
-  deletes: string[],
-) => Promise<void>;
+export type WriteFn = (namespace: string, upserts: Row[], deletes: string[]) => Promise<void>
 
 interface PendingBatch {
-  // Only the last operation on a document counts, so an id is either upserted
-  // or deleted, never both.
-  upserts: Map<string, Row>;
-  deletes: Set<string>;
-  waiters: { resolve: () => void; reject: (error: unknown) => void }[];
-  timer: ReturnType<typeof setTimeout>;
+  /**
+   * Only the last operation on a document counts, so an id is either upserted
+   * or deleted, never both.
+   */
+  upserts: Map<string, Row>
+  deletes: Set<string>
+  waiters: { resolve: () => void; reject: (error: unknown) => void }[]
+  timer: ReturnType<typeof setTimeout>
 }
 
 /**
@@ -22,85 +20,79 @@ interface PendingBatch {
  * before an earlier upsert of the same document.
  */
 export class NamespaceWriteBatcher {
-  private pending = new Map<string, PendingBatch>();
-  private lastWrite = new Map<string, Promise<void>>();
+  private pending = new Map<string, PendingBatch>()
+  private lastWrite = new Map<string, Promise<void>>()
+  private write: WriteFn
+  private batchSize: number
+  private batchTimeoutMs: number
 
-  constructor(
-    private write: WriteFn,
-    private batchSize: number,
-    private batchTimeoutMs: number,
-  ) {}
+  constructor(write: WriteFn, batchSize: number, batchTimeoutMs: number) {
+    this.write = write
+    this.batchSize = batchSize
+    this.batchTimeoutMs = batchTimeoutMs
+  }
 
-  enqueue(
-    namespace: string,
-    ops: { upserts?: Row[]; deletes?: string[] },
-  ): Promise<void> {
-    let batch = this.pending.get(namespace);
+  async enqueue(namespace: string, ops: { upserts?: Row[]; deletes?: string[] }): Promise<void> {
+    let batch = this.pending.get(namespace)
     if (!batch) {
       batch = {
         upserts: new Map(),
         deletes: new Set(),
         waiters: [],
         timer: setTimeout(() => this.flush(namespace), this.batchTimeoutMs),
-      };
-      this.pending.set(namespace, batch);
+      }
+      this.pending.set(namespace, batch)
     }
     for (const row of ops.upserts ?? []) {
-      const id = String(row.id);
-      batch.deletes.delete(id);
-      batch.upserts.set(id, row);
+      const id = String(row.id)
+      batch.deletes.delete(id)
+      batch.upserts.set(id, row)
     }
     for (const id of ops.deletes ?? []) {
-      batch.upserts.delete(id);
-      batch.deletes.add(id);
+      batch.upserts.delete(id)
+      batch.deletes.add(id)
     }
-    const done = new Promise<void>((resolve, reject) =>
-      batch.waiters.push({ resolve, reject }),
-    );
+    const done = new Promise<void>((resolve, reject) => batch.waiters.push({ resolve, reject }))
     if (batch.upserts.size + batch.deletes.size >= this.batchSize) {
-      this.flush(namespace);
+      this.flush(namespace)
     }
-    return done;
+    return done
   }
 
   /**
    * Runs `fn` right away as its own request, after the namespace's queued and
    * in-flight writes, so it isn't overwritten by an older batch.
    */
-  now(namespace: string, fn: () => Promise<void>): Promise<void> {
-    this.flush(namespace);
-    return this.chain(namespace, fn);
+  async now(namespace: string, fn: () => Promise<void>): Promise<void> {
+    this.flush(namespace)
+    return this.chain(namespace, fn)
   }
 
   private flush(namespace: string) {
-    const batch = this.pending.get(namespace);
+    const batch = this.pending.get(namespace)
     if (!batch) {
-      return;
+      return
     }
-    this.pending.delete(namespace);
-    clearTimeout(batch.timer);
+    this.pending.delete(namespace)
+    clearTimeout(batch.timer)
 
-    this.chain(namespace, () =>
-      this.write(namespace, [...batch.upserts.values()], [...batch.deletes]),
-    ).then(
-      () => batch.waiters.forEach((w) => w.resolve()),
-      (error: unknown) => batch.waiters.forEach((w) => w.reject(error)),
-    );
+    this.chain(namespace, async () => this.write(namespace, [...batch.upserts.values()], [...batch.deletes])).then(
+      () => batch.waiters.forEach(w => w.resolve()),
+      (error: unknown) => batch.waiters.forEach(w => w.reject(error)),
+    )
   }
 
   /** Runs `fn` once the namespace's previous write has settled. */
-  private chain(namespace: string, fn: () => Promise<void>): Promise<void> {
-    const result = (this.lastWrite.get(namespace) ?? Promise.resolve()).then(
-      fn,
-    );
+  private async chain(namespace: string, fn: () => Promise<void>): Promise<void> {
+    const result = (this.lastWrite.get(namespace) ?? Promise.resolve()).then(fn)
     const settled = result
       .catch(() => undefined)
       .finally(() => {
         if (this.lastWrite.get(namespace) === settled) {
-          this.lastWrite.delete(namespace);
+          this.lastWrite.delete(namespace)
         }
-      });
-    this.lastWrite.set(namespace, settled);
-    return result;
+      })
+    this.lastWrite.set(namespace, settled)
+    return result
   }
 }

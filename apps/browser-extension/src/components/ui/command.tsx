@@ -1,155 +1,148 @@
-import type { DialogProps } from "@radix-ui/react-dialog";
-import * as React from "react";
-import { Command as CommandPrimitive } from "cmdk";
-import { Search } from "lucide-react";
+import type { ComponentProps } from '@solidjs/web'
+import { Search } from '@lucide/solid'
+import { Show, createContext, createSignal, omit, useContext } from 'solid-js'
+import { cn } from '../../lib/cn'
 
-import { cn } from "../../utils/css";
-import { Dialog, DialogContent } from "./dialog";
+interface CommandContextValue {
+  search: () => string
+  setSearch: (value: string) => void
+}
 
-const Command = React.forwardRef<
-  React.ElementRef<typeof CommandPrimitive>,
-  React.ComponentPropsWithoutRef<typeof CommandPrimitive>
->(({ className, ...props }, ref) => (
-  <CommandPrimitive
-    ref={ref}
-    className={cn(
-      "flex h-full w-full flex-col overflow-hidden rounded-md bg-popover text-popover-foreground",
-      className,
-    )}
-    {...props}
-  />
-));
-Command.displayName = CommandPrimitive.displayName;
+const CommandContext = createContext<CommandContextValue>()
 
-type CommandDialogProps = DialogProps;
+export interface CommandProps extends ComponentProps<'div'> {
+  search?: string
+  onSearchChange?: (value: string) => void
+}
 
-const CommandDialog = ({ children, ...props }: CommandDialogProps) => {
+/**
+ * Filterable command palette container for lists and tag pickers
+ */
+export function Command(props: CommandProps) {
+  const [internalSearch, setInternalSearch] = createSignal('')
+  const rest = omit(props, 'search', 'onSearchChange', 'class', 'children')
+
+  const isControlled = () => props.search !== undefined
+  const search = () => (isControlled() ? (props.search ?? '') : internalSearch())
+  const setSearch = (value: string) => {
+    if (!isControlled()) {
+      setInternalSearch(value)
+    }
+    props.onSearchChange?.(value)
+  }
+
   return (
-    <Dialog {...props}>
-      <DialogContent className="overflow-hidden p-0 shadow-lg">
-        <Command className="[&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group-heading]]:text-muted-foreground [&_[cmdk-group]:not([hidden])_~[cmdk-group]]:pt-0 [&_[cmdk-group]]:px-2 [&_[cmdk-input-wrapper]_svg]:h-5 [&_[cmdk-input-wrapper]_svg]:w-5 [&_[cmdk-input]]:h-12 [&_[cmdk-item]]:px-2 [&_[cmdk-item]]:py-3 [&_[cmdk-item]_svg]:h-5 [&_[cmdk-item]_svg]:w-5">
-          {children}
-        </Command>
-      </DialogContent>
-    </Dialog>
-  );
-};
+    <CommandContext value={{ search, setSearch }}>
+      <div {...rest} class={cn('flex w-full flex-col overflow-hidden rounded-[var(--radius-md)]', props.class)}>
+        {props.children}
+      </div>
+    </CommandContext>
+  )
+}
 
-const CommandInput = React.forwardRef<
-  React.ElementRef<typeof CommandPrimitive.Input>,
-  React.ComponentPropsWithoutRef<typeof CommandPrimitive.Input>
->(({ className, ...props }, ref) => (
-  // https://github.com/shadcn-ui/ui/issues/3366
-  // eslint-disable-next-line react/no-unknown-property
-  <div className="flex items-center border-b px-3" cmdk-input-wrapper="">
-    <Search className="mr-2 h-4 w-4 shrink-0 opacity-50" />
-    <CommandPrimitive.Input
-      ref={ref}
-      className={cn(
-        "flex h-11 w-full rounded-md bg-transparent py-3 text-sm outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-50",
-        className,
-      )}
-      {...props}
-    />
-  </div>
-));
+export interface CommandInputProps extends Omit<ComponentProps<'input'>, 'onInput'> {
+  onValueChange?: (value: string) => void
+}
 
-CommandInput.displayName = CommandPrimitive.Input.displayName;
+/**
+ * Search input wired to Command filter state
+ */
+export function CommandInput(props: CommandInputProps) {
+  const ctx = useContext(CommandContext)
+  const rest = omit(props, 'class', 'onValueChange', 'value')
 
-const CommandList = React.forwardRef<
-  React.ElementRef<typeof CommandPrimitive.List>,
-  React.ComponentPropsWithoutRef<typeof CommandPrimitive.List>
->(({ className, ...props }, ref) => (
-  <CommandPrimitive.List
-    ref={ref}
-    className={cn("max-h-[300px] overflow-y-auto overflow-x-hidden", className)}
-    {...props}
-  />
-));
-
-CommandList.displayName = CommandPrimitive.List.displayName;
-
-const CommandEmpty = React.forwardRef<
-  React.ElementRef<typeof CommandPrimitive.Empty>,
-  React.ComponentPropsWithoutRef<typeof CommandPrimitive.Empty>
->((props, ref) => (
-  <CommandPrimitive.Empty
-    ref={ref}
-    className="py-6 text-center text-sm"
-    {...props}
-  />
-));
-
-CommandEmpty.displayName = CommandPrimitive.Empty.displayName;
-
-const CommandGroup = React.forwardRef<
-  React.ElementRef<typeof CommandPrimitive.Group>,
-  React.ComponentPropsWithoutRef<typeof CommandPrimitive.Group>
->(({ className, ...props }, ref) => (
-  <CommandPrimitive.Group
-    ref={ref}
-    className={cn(
-      "overflow-hidden p-1 text-foreground [&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:py-1.5 [&_[cmdk-group-heading]]:text-xs [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group-heading]]:text-muted-foreground",
-      className,
-    )}
-    {...props}
-  />
-));
-
-CommandGroup.displayName = CommandPrimitive.Group.displayName;
-
-const CommandSeparator = React.forwardRef<
-  React.ElementRef<typeof CommandPrimitive.Separator>,
-  React.ComponentPropsWithoutRef<typeof CommandPrimitive.Separator>
->(({ className, ...props }, ref) => (
-  <CommandPrimitive.Separator
-    ref={ref}
-    className={cn("-mx-1 h-px bg-border", className)}
-    {...props}
-  />
-));
-CommandSeparator.displayName = CommandPrimitive.Separator.displayName;
-
-const CommandItem = React.forwardRef<
-  React.ElementRef<typeof CommandPrimitive.Item>,
-  React.ComponentPropsWithoutRef<typeof CommandPrimitive.Item>
->(({ className, ...props }, ref) => (
-  <CommandPrimitive.Item
-    ref={ref}
-    className={cn(
-      "relative flex cursor-default select-none items-center rounded-sm px-2 py-1.5 text-sm outline-none aria-selected:bg-accent aria-selected:text-accent-foreground data-[disabled='true']:pointer-events-none data-[disabled='true']:opacity-50",
-      className,
-    )}
-    {...props}
-  />
-));
-
-CommandItem.displayName = CommandPrimitive.Item.displayName;
-
-const CommandShortcut = ({
-  className,
-  ...props
-}: React.HTMLAttributes<HTMLSpanElement>) => {
   return (
-    <span
-      className={cn(
-        "ml-auto text-xs tracking-widest text-muted-foreground",
-        className,
-      )}
-      {...props}
-    />
-  );
-};
-CommandShortcut.displayName = "CommandShortcut";
+    <div class="flex items-center gap-2 border-b border-[var(--border)] px-3 py-2">
+      <Search class="size-3.5 shrink-0 text-[var(--fg-subtle)]" aria-hidden="true" />
+      <input
+        {...rest}
+        type="text"
+        value={ctx.search()}
+        onInput={e => {
+          const next = e.currentTarget.value
+          ctx.setSearch(next)
+          props.onValueChange?.(next)
+        }}
+        class={cn(
+          'w-full bg-transparent text-sm text-[var(--fg)] placeholder:text-[var(--fg-subtle)] focus:outline-none',
+          props.class,
+        )}
+      />
+    </div>
+  )
+}
 
-export {
-  Command,
-  CommandDialog,
-  CommandInput,
-  CommandList,
-  CommandEmpty,
-  CommandGroup,
-  CommandItem,
-  CommandShortcut,
-  CommandSeparator,
-};
+/**
+ * Scrollable option container inside Command
+ */
+export function CommandList(props: ComponentProps<'div'>) {
+  const rest = omit(props, 'class', 'children')
+
+  return (
+    <div {...rest} role="listbox" class={cn('max-h-48 overflow-y-auto p-1', props.class)}>
+      {props.children}
+    </div>
+  )
+}
+
+/**
+ * Empty state row displayed when no items match search
+ */
+export function CommandEmpty(props: ComponentProps<'div'>) {
+  const rest = omit(props, 'class', 'children')
+  return (
+    <div {...rest} class={cn('px-3 py-4 text-center text-xs text-[var(--fg-subtle)]', props.class)}>
+      {props.children}
+    </div>
+  )
+}
+
+/**
+ * Group wrapper with optional heading inside CommandList
+ */
+export function CommandGroup(props: ComponentProps<'div'> & { heading?: string }) {
+  const rest = omit(props, 'class', 'children', 'heading')
+  return (
+    <div {...rest} role="group" class={cn('space-y-0.5 py-1', props.class)}>
+      <Show when={props.heading}>
+        <div class="px-2 py-1 text-[11px] font-medium text-[var(--fg-subtle)]">{props.heading}</div>
+      </Show>
+      {props.children}
+    </div>
+  )
+}
+
+export interface CommandItemProps extends Omit<ComponentProps<'button'>, 'onSelect'> {
+  onSelect?: () => void
+  selected?: boolean
+}
+
+/**
+ * Selectable option item inside CommandList
+ */
+export function CommandItem(props: CommandItemProps) {
+  const rest = omit(props, 'class', 'children', 'onSelect', 'selected', 'onClick')
+
+  return (
+    <button
+      {...rest}
+      type="button"
+      role="option"
+      aria-selected={props.selected ? 'true' : 'false'}
+      onClick={e => {
+        if (typeof props.onClick === 'function') {
+          props.onClick(e)
+        }
+        props.onSelect?.()
+      }}
+      class={cn(
+        'flex w-full items-center gap-2 rounded-[var(--radius-sm)] px-2 py-1.5 text-left text-xs text-[var(--fg)]',
+        'hover:bg-[var(--hover)] active:bg-[var(--active)] focus-visible:bg-[var(--hover)] focus-visible:outline-none',
+        props.selected ? 'bg-[var(--bg-subtle)] font-medium' : '',
+        props.class,
+      )}
+    >
+      {props.children}
+    </button>
+  )
+}

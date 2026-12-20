@@ -1,23 +1,20 @@
-import type { SiteAdapter } from "../types";
+import type { SiteAdapter } from '../types'
 
-const AMAZON_HOST_PATTERN = /(?:^|\.)(?:amazon|amzn)\.|(?:^|\.)a\.co$/i;
+const AMAZON_HOST_PATTERN = /(?:^|\.)(?:amazon|amzn)\.|(?:^|\.)a\.co$/i
 
 export const amazon: SiteAdapter = {
-  id: "amazon",
-  matches: (hostname) => AMAZON_HOST_PATTERN.test(hostname),
+  id: 'amazon',
+  matches: hostname => AMAZON_HOST_PATTERN.test(hostname),
 
   metascraper: {
     // The improved rules go before metascraper-amazon so that their product
     // image wins, while metascraper-amazon still provides the other fields.
-    "after-date": async () => {
-      const [
-        { default: metascraperAmazonImproved },
-        { default: metascraperAmazon },
-      ] = await Promise.all([
-        import("./metascraper"),
-        import("metascraper-amazon"),
-      ]);
-      return [metascraperAmazonImproved(), metascraperAmazon()];
+    'after-date': async () => {
+      const [{ default: metascraperAmazonImproved }, { default: metascraperAmazon }] = await Promise.all([
+        import('./metascraper'),
+        import('metascraper-amazon'),
+      ])
+      return [metascraperAmazonImproved(), metascraperAmazon()]
     },
   },
 
@@ -27,14 +24,11 @@ export const amazon: SiteAdapter = {
    * wraps raw buybox JSON blobs that otherwise leak into reader view).
    */
   prepareDocument(document) {
-    for (const el of document.querySelectorAll(".aok-hidden")) {
-      if (
-        el.tagName.toLowerCase() === "math" ||
-        el.querySelector("math, [data-mathml], .katex-mathml")
-      ) {
-        continue;
+    for (const el of document.querySelectorAll('.aok-hidden')) {
+      if (el.tagName.toLowerCase() === 'math' || el.querySelector('math, [data-mathml], .katex-mathml')) {
+        continue
       }
-      el.remove();
+      el.remove()
     }
   },
 
@@ -42,9 +36,9 @@ export const amazon: SiteAdapter = {
     // Amazon's soft-block interstitial ("Click the button below to continue
     // shopping") and classic captcha form.
     bodyMarkers: [
-      "click the button below to continue shopping",
-      "/errors/validatecaptcha",
-      "/errors_page/validatecaptcha",
+      'click the button below to continue shopping',
+      '/errors/validatecaptcha',
+      '/errors_page/validatecaptcha',
     ],
   },
-};
+}

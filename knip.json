@@ -1,0 +1,23 @@
+{
+  "$schema": "https://unpkg.com/knip@latest/schema.json",
+  "ignore": [".agents/skills/**"],
+  "workspaces": {
+    "apps/browser-extension": {
+      "entry": ["src/content-scripts/singlefile-content-script.ts"]
+    },
+    "apps/server": {
+      "ignoreDependencies": ["tiktoken"]
+    },
+    "apps/workers": {
+      "entry": ["scripts/crawlAdhoc.ts"],
+      "ignoreDependencies": ["@liteuni/litekeep-plugins", "tiktoken"],
+      "ignoreBinaries": ["yt-dlp"]
+    },
+    "packages/plugins": {
+      "entry": ["**/tests/**/*.ts"]
+    },
+    "packages/shared": {
+      "entry": ["src/**/*.ts"]
+    }
+  }
+}

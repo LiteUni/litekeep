@@ -1,12 +1,7 @@
-import createClient from "openapi-fetch";
+import type { components, paths } from './litekeep-api.d.ts'
+import createClient from 'openapi-fetch'
 
-import type { components, paths } from "./karakeep-api.d.ts";
+export const createLitekeepClient = createClient<paths>
 
-/**
- * @deprecated Use createKarakeepClient instead.
- */
-export const createHoarderClient = createClient<paths>;
-
-export const createKarakeepClient = createClient<paths>;
-
-export type KarakeepAPISchemas = components["schemas"];
+export type LitekeepApiSchemas = components['schemas']
+export type { components, paths }

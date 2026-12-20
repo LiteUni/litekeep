@@ -1,14 +1,19 @@
 {
   "manifest_version": 3,
-  "name": "Karakeep",
-  "description": "An extension to bookmark links to karakeep.com",
+  "name": "LiteKeep",
+  "description": "Save links, notes, and snapshots to LiteKeep.",
   "version": "1.2.14",
   "icons": {
-    "16": "public/logo-16.png",
-    "48": "public/logo-48.png",
-    "128": "public/logo-128.png"
+    "16": "logo-16.png",
+    "48": "logo-48.png",
+    "128": "logo-128.png"
   },
   "action": {
+    "default_icon": {
+      "16": "logo-16.png",
+      "48": "logo-48.png",
+      "128": "logo-128.png"
+    },
     "default_popup": "index.html",
     "theme_icons": [
       {
@@ -38,7 +43,7 @@
   },
   "browser_specific_settings": {
     "gecko": {
-      "id": "addon@karakeep.app"
+      "id": "addon@litekeep.app"
     }
   },
   "content_security_policy": {
@@ -48,7 +53,7 @@
   "optional_host_permissions": ["<all_urls>"],
   "content_scripts": [
     {
-      "matches": ["https://karakeep.invalid/*"],
+      "matches": ["https://litekeep.invalid/*"],
       "js": ["src/content-scripts/singlefile-content-script.ts"],
       "run_at": "document_idle",
       "all_frames": false
@@ -65,7 +70,7 @@
       "suggested_key": {
         "default": "Ctrl+Shift+E"
       },
-      "description": "Send the current page URL to Karakeep."
+      "description": "Send the current page URL to LiteKeep."
     }
   }
 }

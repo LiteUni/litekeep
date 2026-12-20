@@ -1,18 +1,19 @@
 // What the asset preprocessing worker shares with the two AssetProcessor
 // implementations: the local one (localAssetProcessor.ts) and the client of a
 // remote sandbox (remoteAssetProcessor.ts). An AssetProcessor does the work
-// that parses the (untrusted) asset — reading a PDF's text, rendering its
-// first page and OCR — and nothing that touches the database or the asset
-// store.
+// that parses the (untrusted) asset, including reading a PDF's text,
+// rendering its first page, and OCR, without touching the DB or asset store.
+
+import type { Buffer } from 'node:buffer'
 
 export interface AssetJob {
-  jobId: string;
-  abortSignal: AbortSignal;
+  jobId: string
+  abortSignal: AbortSignal
 }
 
 export interface PdfText {
-  text: string;
-  metadata: Record<string, unknown> | null;
+  text: string
+  metadata: Record<string, unknown> | null
 }
 
 /**
@@ -23,21 +24,19 @@ export interface PdfText {
 export class AssetProcessorUnavailableError extends Error {}
 
 /** A step's result, or why it failed. */
-export type StepResult<T> =
-  | { ok: true; value: T }
-  | { ok: false; error: string };
+export type StepResult<T> = { ok: true; value: T } | { ok: false; error: string }
 
 export interface PdfSteps {
   /** Extract the PDF's text. */
-  text: boolean;
+  text: boolean
   /** Render its first page as a PNG. */
-  screenshot: boolean;
+  screenshot: boolean
 }
 
 /** A step's result, tagged with the step. */
 export type PdfStepResult =
-  | { step: "text"; result: StepResult<PdfText> }
-  | { step: "screenshot"; result: StepResult<Buffer> };
+  | { step: 'text'; result: StepResult<PdfText> }
+  | { step: 'screenshot'; result: StepResult<Buffer> }
 
 export interface AssetProcessor {
   /**
@@ -49,14 +48,10 @@ export interface AssetProcessor {
    * Throws only when the processor couldn't run
    * (AssetProcessorUnavailableError) or the job was aborted.
    */
-  processPdf(
-    job: AssetJob,
-    pdf: Buffer,
-    steps: PdfSteps,
-  ): AsyncGenerator<PdfStepResult>;
+  processPdf: (job: AssetJob, pdf: Buffer, steps: PdfSteps) => AsyncGenerator<PdfStepResult>
   /**
    * Reads the image's text with Tesseract. Null when OCR is disabled or the
    * text isn't recognized confidently enough.
    */
-  readImageText(job: AssetJob, image: Buffer): Promise<string | null>;
+  readImageText: (job: AssetJob, image: Buffer) => Promise<string | null>
 }

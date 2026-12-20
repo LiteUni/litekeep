@@ -1,34 +1,36 @@
 // Auto-register the RateLimit plugin when this package is imported
-import serverConfig from "@karakeep/shared/config";
-import { PluginManager, PluginType } from "@karakeep/shared/plugins";
-import type { PluginProvider } from "@karakeep/shared/plugins";
-import type { RateLimitClient } from "@karakeep/shared/ratelimiting";
+import type { PluginProvider } from '@liteuni/litekeep-shared/plugins'
+import type { RateLimitClient } from '@liteuni/litekeep-shared/ratelimiting'
+import serverConfig from '@liteuni/litekeep-shared/config'
+import { PluginManager, PluginType } from '@liteuni/litekeep-shared/plugins'
 
 interface RedisRateLimiterOptions {
-  url: string;
+  url: string
 }
 
 class RedisRateLimitProvider implements PluginProvider<RateLimitClient> {
-  private provider: PluginProvider<RateLimitClient> | null = null;
+  private provider: PluginProvider<RateLimitClient> | null = null
+  private readonly options: RedisRateLimiterOptions
 
-  constructor(private readonly options: RedisRateLimiterOptions) {}
+  constructor(options: RedisRateLimiterOptions) {
+    this.options = options
+  }
 
   async getClient(): Promise<RateLimitClient | null> {
-    const { RedisRateLimitProvider: RedisRateLimitProviderImpl } =
-      await import("./src");
+    const { RedisRateLimitProvider: RedisRateLimitProviderImpl } = await import('./src')
     if (!this.provider) {
-      this.provider = new RedisRateLimitProviderImpl(this.options);
+      this.provider = new RedisRateLimitProviderImpl(this.options)
     }
-    return this.provider.getClient();
+    return this.provider.getClient()
   }
 }
 
-if (serverConfig.redis?.url) {
+if (serverConfig.redis?.url !== undefined && serverConfig.redis.url !== '') {
   PluginManager.register({
     type: PluginType.RateLimit,
-    name: "Redis Rate Limiter",
+    name: 'Redis Rate Limiter',
     provider: new RedisRateLimitProvider({
       url: serverConfig.redis.url,
     }),
-  });
+  })
 }

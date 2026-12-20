@@ -1,27 +1,27 @@
-import type { AnyColumn, SQL, SQLWrapper } from "drizzle-orm";
-import { ilike, like, notIlike, notLike, sql } from "drizzle-orm";
-import { alias as sqliteAlias } from "drizzle-orm/sqlite-core";
+import type { AnyColumn, SQL, SQLWrapper } from 'drizzle-orm'
+import { ilike, like, notIlike, notLike, sql } from 'drizzle-orm'
+import { alias as sqliteAlias } from 'drizzle-orm/sqlite-core'
 
-export type DbDialect = "sqlite" | "pg";
+export type DbDialect = 'sqlite' | 'pg'
 
-const ACTIVE_DIALECT: DbDialect = "sqlite";
+const ACTIVE_DIALECT: DbDialect = 'sqlite'
 
 export function getDbDialect(): DbDialect {
-  return ACTIVE_DIALECT;
+  return ACTIVE_DIALECT
 }
 
 function getErrorCode(error: unknown): string | undefined {
-  if (!error || typeof error !== "object") {
-    return undefined;
+  if (error === null || typeof error !== 'object') {
+    return undefined
   }
-  const err = error as { code?: unknown; cause?: unknown };
-  if (typeof err.code === "string") {
-    return err.code;
+  const err = error as { code?: unknown; cause?: unknown }
+  if (typeof err.code === 'string') {
+    return err.code
   }
-  if (err.cause) {
-    return getErrorCode(err.cause);
+  if (err.cause !== undefined && err.cause !== null) {
+    return getErrorCode(err.cause)
   }
-  return undefined;
+  return undefined
 }
 
 /**
@@ -29,37 +29,23 @@ function getErrorCode(error: unknown): string | undefined {
  * constraint violation on either SQLite or PostgreSQL.
  */
 export function isUniqueConstraintError(error: unknown): boolean {
-  const code = getErrorCode(error);
-  return (
-    code === "SQLITE_CONSTRAINT_UNIQUE" ||
-    code === "SQLITE_CONSTRAINT_PRIMARYKEY" ||
-    code === "23505"
-  );
+  const code = getErrorCode(error)
+  return code === 'SQLITE_CONSTRAINT_UNIQUE' || code === 'SQLITE_CONSTRAINT_PRIMARYKEY' || code === '23505'
 }
 
 /**
  * Case-insensitive LIKE across SQLite (LIKE is ASCII case-insensitive) and
  * PostgreSQL (ILIKE).
  */
-export function ciLike(
-  column: Parameters<typeof like>[0],
-  pattern: string,
-): SQL {
-  return ACTIVE_DIALECT === "pg"
-    ? ilike(column, pattern)
-    : like(column, pattern);
+export function ciLike(column: Parameters<typeof like>[0], pattern: string): SQL {
+  return ACTIVE_DIALECT === 'pg' ? ilike(column, pattern) : like(column, pattern)
 }
 
 /**
  * Case-insensitive NOT LIKE across SQLite and PostgreSQL.
  */
-export function ciNotLike(
-  column: Parameters<typeof notLike>[0],
-  pattern: string,
-): SQL {
-  return ACTIVE_DIALECT === "pg"
-    ? notIlike(column, pattern)
-    : notLike(column, pattern);
+export function ciNotLike(column: Parameters<typeof notLike>[0], pattern: string): SQL {
+  return ACTIVE_DIALECT === 'pg' ? notIlike(column, pattern) : notLike(column, pattern)
 }
 
 /**
@@ -67,20 +53,17 @@ export function ciNotLike(
  * (>= 3.23) and PostgreSQL.
  */
 export function sqlFalse(): SQL {
-  return sql`false`;
+  return sql`false`
 }
 
 /**
  * 1-based substring search position (0 when not found): INSTR on SQLite,
  * STRPOS on PostgreSQL.
  */
-export function sqlInstr(
-  haystack: AnyColumn | SQLWrapper,
-  needle: string | SQLWrapper,
-): SQL<number> {
-  return ACTIVE_DIALECT === "pg"
+export function sqlInstr(haystack: AnyColumn | SQLWrapper, needle: string | SQLWrapper): SQL<number> {
+  return ACTIVE_DIALECT === 'pg'
     ? sql<number>`STRPOS(${haystack}, ${needle})`
-    : sql<number>`INSTR(${haystack}, ${needle})`;
+    : sql<number>`INSTR(${haystack}, ${needle})`
 }
 
 /**
@@ -88,13 +71,11 @@ export function sqlInstr(
  * octet_length(col) on PostgreSQL.
  */
 export function sqlByteLength(column: AnyColumn | SQLWrapper): SQL<number> {
-  return ACTIVE_DIALECT === "pg"
-    ? sql<number>`octet_length(${column})`
-    : sql<number>`length(CAST(${column} AS BLOB))`;
+  return ACTIVE_DIALECT === 'pg' ? sql<number>`octet_length(${column})` : sql<number>`length(CAST(${column} AS BLOB))`
 }
 
 /**
  * Dialect-neutral table aliasing wrapper so callers never import
  * `drizzle-orm/sqlite-core` or `drizzle-orm/pg-core` directly.
  */
-export const aliasTable = sqliteAlias;
+export const aliasTable = sqliteAlias

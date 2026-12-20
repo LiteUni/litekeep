@@ -4,7 +4,7 @@
  * The leak: when you race a short-lived work promise against a long-lived
  * cancellation promise (abort signal, shared timer, etc.), the losing side's
  * handlers stay registered on the long-lived producer even after the race
- * settles. Over many races this pins closures — and everything they capture —
+ * settles. Over many races this pins closures, and everything they capture,
  * in memory until the long-lived promise finally resolves or the signal fires.
  *
  * The fix: each contender exposes an explicit `cleanup()` that detaches its
@@ -14,10 +14,10 @@
 export interface RaceContender<T> {
   /** Promise to include in `Promise.race`. Rejections are pre-swallowed so a
    *  losing contender does not trigger `unhandledRejection`. */
-  promise: Promise<T>;
+  promise: Promise<T>
   /** Releases resources held by this contender (listener, timer). Idempotent
    *  and safe to call even if the contender won the race. */
-  cleanup: () => void;
+  cleanup: () => void
 }
 
 /**
@@ -28,33 +28,33 @@ export interface RaceContender<T> {
  */
 export function abortRace(signal: AbortSignal): RaceContender<never> {
   if (signal.aborted) {
-    const promise = Promise.reject(signal.reason ?? new Error("AbortError"));
+    const promise = Promise.reject(signal.reason ?? new Error('AbortError'))
     promise.catch(() => {
       /* suppress unhandledRejection */
-    });
+    })
     return {
       promise,
       cleanup: () => {
         /* nothing to clean up */
       },
-    };
+    }
   }
 
-  let onAbort: (() => void) | undefined;
+  let onAbort: (() => void) | undefined
   const promise = new Promise<never>((_, reject) => {
-    onAbort = () => reject(signal.reason ?? new Error("AbortError"));
-    signal.addEventListener("abort", onAbort, { once: true });
-  });
+    onAbort = () => reject(signal.reason ?? new Error('AbortError'))
+    signal.addEventListener('abort', onAbort, { once: true })
+  })
   promise.catch(() => {
     /* suppress unhandledRejection if race loses */
-  });
+  })
 
   return {
     promise,
     cleanup: () => {
-      if (onAbort) signal.removeEventListener("abort", onAbort);
+      if (onAbort) signal.removeEventListener('abort', onAbort)
     },
-  };
+  }
 }
 
 /**
@@ -63,15 +63,12 @@ export function abortRace(signal: AbortSignal): RaceContender<never> {
  * Use when the caller treats abort as a sentinel (e.g. return `null` / empty
  * buffer) and calls `signal.throwIfAborted()` itself afterwards.
  */
-export function abortRaceResolve<T>(
-  signal: AbortSignal,
-  value: T,
-): RaceContender<T> {
-  const base = abortRace(signal);
+export function abortRaceResolve<T>(signal: AbortSignal, value: T): RaceContender<T> {
+  const base = abortRace(signal)
   return {
     promise: base.promise.catch(() => value),
     cleanup: base.cleanup,
-  };
+  }
 }
 
 /**
@@ -79,41 +76,35 @@ export function abortRaceResolve<T>(
  * whatever `onTimeout` returns/throws. `cleanup()` calls `clearTimeout` so a
  * timer whose race already ended does not keep its closure alive.
  */
-export function timeoutRace<T>(
-  ms: number,
-  onTimeout: () => T | PromiseLike<T>,
-): RaceContender<T> {
-  let timer: NodeJS.Timeout | undefined;
+export function timeoutRace<T>(ms: number, onTimeout: () => T | PromiseLike<T>): RaceContender<T> {
+  let timer: NodeJS.Timeout | undefined
   const promise = new Promise<T>((resolve, reject) => {
     timer = setTimeout(() => {
       try {
-        resolve(onTimeout());
+        resolve(onTimeout())
       } catch (e) {
-        reject(e);
+        reject(e)
       }
-    }, ms);
-  });
+    }, ms)
+  })
   return {
     promise,
     cleanup: () => {
-      if (timer) clearTimeout(timer);
+      if (timer) clearTimeout(timer)
     },
-  };
+  }
 }
 
 /** Convenience: `timeoutRace` that rejects with `new Error(message)`. */
-export function timeoutRejectRace<T>(
-  ms: number,
-  message: string,
-): RaceContender<T> {
+export function timeoutRejectRace<T>(ms: number, message: string): RaceContender<T> {
   return timeoutRace<T>(ms, () => {
-    throw new Error(message);
-  });
+    throw new Error(message)
+  })
 }
 
 /**
  * `Promise.race` wrapper that always runs each contender's `cleanup()` once
- * the race settles — regardless of which side won or threw.
+ * the race settles, regardless of which side won or threw.
  *
  * Prefer this over `Promise.race([...])` whenever any contender is backed by
  * a shared/long-lived producer (abort signal, timer, etc.).
@@ -125,13 +116,10 @@ export function timeoutRejectRace<T>(
  *   abortRaceResolve(signal, Buffer.alloc(0)),
  * );
  */
-export async function raceWith<T>(
-  work: Promise<T>,
-  ...contenders: RaceContender<T>[]
-): Promise<T> {
+export async function raceWith<T>(work: Promise<T>, ...contenders: RaceContender<T>[]): Promise<T> {
   try {
-    return await Promise.race([work, ...contenders.map((c) => c.promise)]);
+    return await Promise.race([work, ...contenders.map(async c => c.promise)])
   } finally {
-    for (const c of contenders) c.cleanup();
+    for (const c of contenders) c.cleanup()
   }
 }

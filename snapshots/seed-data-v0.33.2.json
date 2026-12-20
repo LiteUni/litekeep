@@ -1,7 +1,7 @@
 {
   "createdAt": "2026-11-07T19:21:25.479Z",
-  "karakeepVersion": "0.33.2",
-  "image": "ghcr.io/karakeep-app/karakeep:0.33.2",
+  "litekeepVersion": "0.33.2",
+  "image": "ghcr.io/liteuni/litekeep:0.33.2",
   "sourceCommit": "98c0c7896e855a5f2104f89651bb7e1322712df4",
   "generatorCommit": "779b3f2fd6c9dd8a1b0ace58b614fbe38104f7a3",
   "archive": "seed-data-v0.33.2.tar.gz",
@@ -262,7 +262,7 @@
         },
         {
           "bookmarkTitle": "Seed snapshot note 1",
-          "text": "Karakeep",
+          "text": "LiteKeep",
           "color": "blue"
         }
       ],

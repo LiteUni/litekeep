@@ -1,86 +1,61 @@
-import type {
-  RateLimitClient,
-  RateLimitConfig,
-  RateLimitResult,
-} from "@karakeep/shared/ratelimiting";
-import { PluginProvider } from "@karakeep/shared/plugins";
-
-interface RateLimitEntry {
-  count: number;
-  resetTime: number;
-}
+import type { PluginProvider } from '@liteuni/litekeep-shared/plugins'
+import type { RateLimitClient, RateLimitConfig, RateLimitResult } from '@liteuni/litekeep-shared/ratelimiting'
+import { RateLimiterMemory } from 'rate-limiter-flexible'
+import { consumeRateLimit, getRateLimiterCacheKey } from '../../lib/rateLimiter'
 
 export class RateLimiter implements RateLimitClient {
-  private store = new Map<string, RateLimitEntry>();
-  private cleanupProbability: number;
+  private limiters = new Map<string, { limiter: RateLimiterMemory; keys: Set<string> }>()
 
-  constructor(cleanupProbability = 0.01) {
-    // Probability of cleanup on each check (default 1%)
-    this.cleanupProbability = cleanupProbability;
-  }
-
-  private cleanupExpiredEntries() {
-    const now = Date.now();
-    for (const [key, entry] of this.store.entries()) {
-      if (now > entry.resetTime) {
-        this.store.delete(key);
-      }
-    }
-  }
-
-  checkRateLimit(config: RateLimitConfig, key: string): RateLimitResult {
-    if (!key) {
-      return { allowed: true };
-    }
-
-    // Probabilistic cleanup
-    if (Math.random() < this.cleanupProbability) {
-      this.cleanupExpiredEntries();
-    }
-
-    const rateLimitKey = `${config.name}:${key}`;
-    const now = Date.now();
-
-    let entry = this.store.get(rateLimitKey);
-
-    if (!entry || now > entry.resetTime) {
+  private getEntry(config: RateLimitConfig) {
+    const cacheKey = getRateLimiterCacheKey(config)
+    let entry = this.limiters.get(cacheKey)
+    if (!entry) {
       entry = {
-        count: 1,
-        resetTime: now + config.windowMs,
-      };
-      this.store.set(rateLimitKey, entry);
-      return { allowed: true };
+        limiter: new RateLimiterMemory({
+          keyPrefix: config.name,
+          points: config.maxRequests,
+          duration: config.windowMs / 1000,
+        }),
+        keys: new Set<string>(),
+      }
+      this.limiters.set(cacheKey, entry)
     }
-
-    if (entry.count >= config.maxRequests) {
-      const resetInSeconds = Math.ceil((entry.resetTime - now) / 1000);
-      return {
-        allowed: false,
-        resetInSeconds,
-      };
-    }
-
-    entry.count++;
-    return { allowed: true };
+    return entry
   }
 
-  reset(config: RateLimitConfig, key: string) {
-    const rateLimitKey = `${config.name}:${key}`;
-    this.store.delete(rateLimitKey);
+  async checkRateLimit(config: RateLimitConfig, key: string): Promise<RateLimitResult> {
+    if (!key) {
+      return { allowed: true }
+    }
+    const entry = this.getEntry(config)
+    entry.keys.add(key)
+    return consumeRateLimit(entry.limiter, key)
   }
 
-  clear() {
-    this.store.clear();
+  async reset(config: RateLimitConfig, key: string): Promise<void> {
+    const entry = this.limiters.get(getRateLimiterCacheKey(config))
+    if (!entry) {
+      return
+    }
+    await entry.limiter.delete(key)
+    entry.keys.delete(key)
+  }
+
+  async clear(): Promise<void> {
+    await Promise.all(
+      [...this.limiters.values()].flatMap(entry => [...entry.keys].map(async key => entry.limiter.delete(key))),
+    )
+    this.limiters.clear()
   }
 }
 
 export class RateLimitProvider implements PluginProvider<RateLimitClient> {
-  private client: RateLimiter | null = null;
+  private client: RateLimiter | null = null
 
   async getClient(): Promise<RateLimitClient | null> {
     if (!this.client) {
-      this.client = new RateLimiter();
+      this.client = new RateLimiter()
     }
-    return this.client;
+    return this.client
   }
 }

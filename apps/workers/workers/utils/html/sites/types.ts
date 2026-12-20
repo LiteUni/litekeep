@@ -1,4 +1,4 @@
-import type { Rules } from "metascraper";
+import type { Rules } from 'metascraper'
 
 /**
  * Where a site's metascraper rules go in the rule list. metascraper tries the
@@ -15,7 +15,7 @@ import type { Rules } from "metascraper";
  * - `before-image`: after the generic text rules (which still win author,
  *   publisher, title and description), ahead of image, logo and url.
  */
-export type MetascraperSlot = "before-date" | "after-date" | "before-image";
+export type MetascraperSlot = 'before-date' | 'after-date' | 'before-image'
 
 /**
  * Everything the HTML parser knows about one site, in one place. The generic
@@ -27,34 +27,34 @@ export type MetascraperSlot = "before-date" | "after-date" | "before-image";
  * network clients), which runs inside the parse subprocess.
  */
 export interface SiteAdapter {
-  id: string;
+  id: string
 
   /**
    * Whether the adapter's host-scoped hooks (metascraper rules, provided
    * content, DOM fixups) apply to a page on `hostname`. Adapters that only
    * declare interstitials, which are matched on every page, leave it out.
    */
-  matches?(hostname: string): boolean;
+  matches?: (hostname: string) => boolean
 
   /**
    * metascraper rules for the site, per slot, loaded only when the URL
    * matches. Each slot's rules are placed in the list in the order returned.
    */
-  metascraper?: Partial<Record<MetascraperSlot, () => Promise<Rules[]>>>;
+  metascraper?: Partial<Record<MetascraperSlot, () => Promise<Rules[]>>>
 
   /**
    * Readable content (HTML, sanitized by the caller) that replaces content
    * extraction, e.g. from the site's API. Returns null to fall back to
    * extraction.
    */
-  provideContent?(url: string): Promise<string | null>;
+  provideContent?: (url: string) => Promise<string | null>
 
   /**
    * DOM fixups before content extraction, e.g. removing site-specific hidden
    * elements or un-hiding content behind a login modal. Runs on the parsed
    * source document, which reader-view assessment also reads.
    */
-  prepareDocument?(document: Document): void;
+  prepareDocument?: (document: Document) => void
 
   /**
    * Login walls, consent walls and verification pages the site serves, which
@@ -64,11 +64,11 @@ export interface SiteAdapter {
    */
   humanOnlyInterstitials?: {
     /** Exact page titles (case-insensitive). */
-    titles?: string[];
+    titles?: string[]
     /**
      * Markup markers (case-insensitive), only checked on challenge-sized
      * pages.
      */
-    bodyMarkers?: string[];
-  };
+    bodyMarkers?: string[]
+  }
 }

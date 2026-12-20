@@ -1,144 +1,101 @@
-import fsp from "node:fs/promises";
-import path from "node:path";
-import { stdin as input, stdout as output } from "node:process";
-import readline from "node:readline/promises";
+import type { CliConfigFile } from '../config/config.ts'
+import type { CliRuntimeDeps } from './context.ts'
+import { command } from 'clerc'
 import {
-  DEFAULT_SERVER_ADDR,
+  defaultServerAddr,
   getConfigPath,
   loadConfigFile,
-  normalizeConfig,
-} from "@/lib/config";
-import { printStatusMessage } from "@/lib/output";
-import { Command } from "@commander-js/extra-typings";
+  normalizeServerAddr,
+  writeConfigFile,
+} from '../config/config.ts'
+import { printObject, printStatusMessage } from '../display/output.ts'
+import { confirmPrompt, extractGlobalOptions, failWithError, pathExists, promptInputValue } from './context.ts'
 
-async function pathExists(filePath: string) {
+function readExistingConfig(configPath: string, force: boolean): CliConfigFile {
   try {
-    await fsp.access(filePath);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-async function loadExistingConfig(opts: AuthInitOptions) {
-  try {
-    return loadConfigFile();
+    return loadConfigFile(configPath)
   } catch (error) {
-    if (opts.force) {
-      return {};
+    if (force) {
+      return {}
     }
-    throw error;
+    throw error
   }
 }
 
-async function promptForValue(
-  rl: readline.Interface,
-  prompt: string,
-  existing?: string,
-) {
-  if (!input.isTTY) {
-    return existing;
-  }
+export function createAuthCommand(deps: CliRuntimeDeps = {}) {
+  const initCmd = command('init', {
+    description: 'Setup CLI authentication config',
+    flags: {
+      force: {
+        short: 'f',
+        type: Boolean,
+        default: false,
+        description: 'Overwrite an existing config without confirmation',
+      },
+    },
+    run: async ctx => {
+      const globals = extractGlobalOptions(ctx.flags)
+      const configPath = deps.configPath ?? getConfigPath(ctx.terminal.env)
+      const force = ctx.flags.force
 
-  const suffix = existing ? ` [${existing}]` : "";
-  const value = (await rl.question(`${prompt}${suffix}: `)).trim();
-  return value || existing;
-}
+      try {
+        const existingConfig = readExistingConfig(configPath, force)
 
-interface AuthInitOptions {
-  serverAddr?: string;
-  apiKey?: string;
-  force?: boolean;
-}
-
-export const authCmd = new Command()
-  .name("auth")
-  .description("authentication commands");
-
-authCmd
-  .command("init")
-  .description("setup CLI authentication config")
-  .option("--server-addr <addr>", "the address of the server to connect to")
-  .option("--api-key <key>", "the API key to interact with the API")
-  .option("-f, --force", "overwrite an existing config without confirmation")
-  .action(async (rawOpts, command) => {
-    const rootOpts = command.parent?.parent?.opts() as AuthInitOptions;
-    const opts = {
-      serverAddr: rootOpts.serverAddr,
-      apiKey: rootOpts.apiKey,
-      force: Boolean(rawOpts.force),
-    };
-    const configPath = getConfigPath();
-
-    try {
-      const existingConfig = await loadExistingConfig(opts);
-      const existingAuth = normalizeConfig(existingConfig);
-
-      if ((await pathExists(configPath)) && !opts.force) {
-        if (!input.isTTY) {
-          throw new Error(
-            `Config file already exists at ${configPath}. Re-run with --force to overwrite it.`,
-          );
-        }
-
-        const rl = readline.createInterface({ input, output });
-        const answer = (
-          await rl.question(
+        if ((await pathExists(configPath)) && !force) {
+          if (!ctx.terminal.isInputTTY && deps.confirm === undefined) {
+            throw new Error(`Config file already exists at ${configPath}. Re-run with --force to overwrite it.`)
+          }
+          const confirmed = await confirmPrompt(
             `Config file already exists at ${configPath}. Update it? (yes/no): `,
+            ctx.terminal,
+            deps,
+            'Auth init aborted by user',
           )
-        )
-          .trim()
-          .toLowerCase();
-        rl.close();
-
-        if (answer !== "y" && answer !== "yes") {
-          printStatusMessage(false, "Auth init aborted by user");
-          return;
+          if (!confirmed) {
+            return
+          }
         }
+
+        const serverAddrInput =
+          globals.serverAddr ??
+          (await promptInputValue(
+            'LiteKeep server address',
+            existingConfig.serverAddr ?? defaultServerAddr,
+            ctx.terminal,
+            deps,
+          ))
+        const apiKeyInput =
+          globals.apiKey ?? (await promptInputValue('LiteKeep API key', existingConfig.apiKey, ctx.terminal, deps))
+
+        if (
+          serverAddrInput === undefined ||
+          serverAddrInput.length === 0 ||
+          apiKeyInput === undefined ||
+          apiKeyInput.length === 0
+        ) {
+          throw new Error('Both server address and API key are required')
+        }
+
+        const normalizedServer = normalizeServerAddr(serverAddrInput)
+        await writeConfigFile(configPath, {
+          ...existingConfig,
+          serverAddr: normalizedServer,
+          apiKey: apiKeyInput,
+        })
+
+        if (globals.json) {
+          printObject(ctx.terminal, { configPath, serverAddr: normalizedServer }, true)
+        } else {
+          printStatusMessage(ctx.terminal, true, `Wrote auth config to ${configPath}`)
+        }
+      } catch (error) {
+        failWithError(ctx, 'Failed to initialize auth config', error)
       }
+    },
+  })
 
-      const rl = readline.createInterface({ input, output });
-      const serverAddr =
-        opts.serverAddr ??
-        (await promptForValue(
-          rl,
-          "Karakeep server address",
-          existingAuth.serverAddr ?? DEFAULT_SERVER_ADDR,
-        ));
-      const apiKey =
-        opts.apiKey ??
-        (await promptForValue(rl, "Karakeep API key", existingAuth.apiKey));
-      rl.close();
-
-      if (!serverAddr || !apiKey) {
-        throw new Error("Both server address and API key are required");
-      }
-
-      await fsp.mkdir(path.dirname(configPath), { recursive: true });
-      await fsp.writeFile(
-        configPath,
-        JSON.stringify(
-          {
-            ...existingConfig,
-            serverAddr,
-            apiKey,
-          },
-          null,
-          2,
-        ) + "\n",
-        {
-          encoding: "utf-8",
-          mode: 0o600,
-        },
-      );
-      await fsp.chmod(configPath, 0o600);
-
-      printStatusMessage(true, `Wrote auth config to ${configPath}`);
-    } catch (error) {
-      printStatusMessage(
-        false,
-        error instanceof Error ? error.message : `${error}`,
-      );
-      process.exitCode = 1;
-    }
-  });
+  return command('auth', {
+    description: 'Authentication commands',
+    commands: [initCmd],
+  })
+}

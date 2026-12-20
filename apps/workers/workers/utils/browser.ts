@@ -1,48 +1,39 @@
+import type { RunProxyConfig } from '../../network'
+// patchright is a drop-in Playwright fork that drives Chrome without enabling
+// the CDP Runtime domain, the most widely checked automation signal.
+import type { Browser, BrowserContext, BrowserContextOptions } from 'patchright'
 // Manages the shared browser environment used by the crawler: the global
 // browser connection (and its reconnect-on-disconnect loop), the adblocker,
 // the cookie jar loaded from disk, and the tracking/reaping of browser
 // contexts so leaked ones eventually get closed.
-import * as dns from "dns";
-import { promises as fs } from "fs";
-import { createRequire } from "node:module";
-import * as path from "node:path";
-import * as os from "os";
-import { PlaywrightBlocker } from "@ghostery/adblocker-playwright";
-import { Mutex } from "async-mutex";
-// patchright is a drop-in Playwright fork that drives Chrome without enabling
-// the CDP Runtime domain, the most widely checked automation signal.
-import {
-  Browser,
-  BrowserContext,
-  BrowserContextOptions,
-  chromium,
-} from "patchright";
-import { z } from "zod";
-
-import serverConfig from "@karakeep/shared/config";
-import logger from "@karakeep/shared/logger";
-import { setUrlHostnameFromResolvedAddress } from "@karakeep/shared/utils/url";
-import { tryCatch } from "@karakeep/shared/tryCatch";
-
-import type { RunProxyConfig } from "../../network";
-import { exitAbortController } from "../../exit";
-import { fetchWithProxy } from "../../network";
-import { raceWith, timeoutRace } from "../../utils";
-import { loadAutoconsent } from "./autoconsent";
-import {
-  normalizeBrowserUserAgent,
-  redactUrlCredentials,
-} from "./crawlerUtils";
+import * as dns from 'node:dns'
+import { promises as fs } from 'node:fs'
+import { createRequire } from 'node:module'
+import * as os from 'node:os'
+import * as path from 'node:path'
+import { PlaywrightBlocker } from '@ghostery/adblocker-playwright'
+import serverConfig from '@liteuni/litekeep-shared/config'
+import logger from '@liteuni/litekeep-shared/logger'
+import { tryCatch } from '@liteuni/litekeep-shared/utils/try-catch'
+import { setUrlHostnameFromResolvedAddress } from '@liteuni/litekeep-shared/utils/url'
+import { Mutex } from 'async-mutex'
+import { chromium } from 'patchright'
+import { z } from 'zod'
+import { exitAbortController } from '../../exit'
+import { fetchWithProxy } from '../../network'
+import { raceWith, timeoutRace } from '../../utils'
+import { loadAutoconsent } from './autoconsent'
+import { normalizeBrowserUserAgent, redactUrlCredentials } from './crawlerUtils'
 
 interface Cookie {
-  name: string;
-  value: string;
-  domain?: string;
-  path?: string;
-  expires?: number;
-  httpOnly?: boolean;
-  secure?: boolean;
-  sameSite?: "Strict" | "Lax" | "None";
+  name: string
+  value: string
+  domain?: string
+  path?: string
+  expires?: number
+  httpOnly?: boolean
+  secure?: boolean
+  sameSite?: 'Strict' | 'Lax' | 'None'
 }
 
 const cookieSchema = z.object({
@@ -53,67 +44,63 @@ const cookieSchema = z.object({
   expires: z.number().optional(),
   httpOnly: z.boolean().optional(),
   secure: z.boolean().optional(),
-  sameSite: z.enum(["Strict", "Lax", "None"]).optional(),
-});
+  sameSite: z.enum(['Strict', 'Lax', 'None']).optional(),
+})
 
-const cookiesSchema = z.array(cookieSchema);
+const cookiesSchema = z.array(cookieSchema)
 
-let globalBrowser: Browser | undefined;
-let globalBlocker: PlaywrightBlocker | undefined;
+let globalBrowser: Browser | undefined
+let globalBlocker: PlaywrightBlocker | undefined
 // Global variable to store parsed cookies
-let globalCookies: Cookie[] = [];
+let globalCookies: Cookie[] = []
 // Guards the interactions with the browser instance.
 // This is needed given that most of the browser APIs are async.
-const browserMutex = new Mutex();
+const browserMutex = new Mutex()
 
 // Tracks active browser contexts so we can reap leaked ones.
-const activeContexts = new Map<
-  string,
-  { context: BrowserContext; createdAt: number }
->();
+const activeContexts = new Map<string, { context: BrowserContext; createdAt: number }>()
 
-export const CONTEXT_CLOSE_TIMEOUT_MS = 10_000;
-export const PAGE_CLOSE_TIMEOUT_MS = 5_000;
+export const CONTEXT_CLOSE_TIMEOUT_MS = 10_000
+export const PAGE_CLOSE_TIMEOUT_MS = 5_000
 
 export function getGlobalBrowser(): Browser | undefined {
-  return globalBrowser;
+  return globalBrowser
 }
 
 export function getGlobalBlocker(): PlaywrightBlocker | undefined {
-  return globalBlocker;
+  return globalBlocker
 }
 
 export function getGlobalCookies(): Cookie[] {
-  return globalCookies;
+  return globalCookies
 }
 
 export function trackContext(jobId: string, context: BrowserContext): void {
-  activeContexts.set(jobId, { context, createdAt: Date.now() });
+  activeContexts.set(jobId, { context, createdAt: Date.now() })
 }
 
 export function untrackContext(jobId: string): void {
-  activeContexts.delete(jobId);
+  activeContexts.delete(jobId)
 }
 
-export function getPlaywrightProxyConfig(
-  runProxy: RunProxyConfig,
-): BrowserContextOptions["proxy"] {
-  const proxyUrl = runProxy.httpsProxy || runProxy.httpProxy;
-  if (!proxyUrl) {
-    return undefined;
+export function getPlaywrightProxyConfig(runProxy: RunProxyConfig): BrowserContextOptions['proxy'] {
+  const proxyUrl =
+    runProxy.httpsProxy !== undefined && runProxy.httpsProxy.length > 0 ? runProxy.httpsProxy : runProxy.httpProxy
+  if (proxyUrl === undefined || proxyUrl.length === 0) {
+    return undefined
   }
 
-  const parsed = new URL(proxyUrl);
+  const parsed = new URL(proxyUrl)
 
   return {
     server: proxyUrl,
     username: parsed.username,
     password: parsed.password,
-    bypass: runProxy.noProxy?.join(","),
-  };
+    bypass: runProxy.noProxy?.join(','),
+  }
 }
 
-const browserUserAgents = new WeakMap<Browser, Promise<string | undefined>>();
+const browserUserAgents = new WeakMap<Browser, Promise<string | undefined>>()
 
 /**
  * Returns the user agent to use for crawl contexts, derived from the connected
@@ -121,26 +108,24 @@ const browserUserAgents = new WeakMap<Browser, Promise<string | undefined>>();
  * client hints. Resolves to undefined (keep the browser's default) if the
  * browser can't be queried.
  */
-export function getBrowserUserAgent(
-  browser: Browser,
-): Promise<string | undefined> {
-  let userAgent = browserUserAgents.get(browser);
+export async function getBrowserUserAgent(browser: Browser): Promise<string | undefined> {
+  let userAgent = browserUserAgents.get(browser)
   if (!userAgent) {
     userAgent = (async () => {
-      const session = await browser.newBrowserCDPSession();
+      const session = await browser.newBrowserCDPSession()
       try {
-        const version = await session.send("Browser.getVersion");
-        return normalizeBrowserUserAgent(version.userAgent);
+        const version = await session.send('Browser.getVersion')
+        return normalizeBrowserUserAgent(version.userAgent)
       } finally {
-        await session.detach().catch(() => undefined);
+        await session.detach().catch(() => undefined)
       }
     })().catch((e: unknown) => {
-      logger.warn(`[Crawler] Failed to read the browser's user agent: ${e}`);
-      return undefined;
-    });
-    browserUserAgents.set(browser, userAgent);
+      logger.warn(`[Crawler] Failed to read the browser's user agent: ${e instanceof Error ? e.message : String(e)}`)
+      return undefined
+    })
+    browserUserAgents.set(browser, userAgent)
   }
-  return userAgent;
+  return userAgent
 }
 
 /**
@@ -148,55 +133,47 @@ export function getBrowserUserAgent(
  * This is a safety net for cases where context.close() hangs or is never called.
  */
 function startContextReaper() {
-  const maxContextAgeMs =
-    (serverConfig.crawler.jobTimeoutSec + 30) * 1000 +
-    60_000 * 5; /* 5 minutes buffer */
+  const maxContextAgeMs = (serverConfig.crawler.jobTimeoutSec + 30) * 1000 + 60_000 * 5 /* 5 minutes buffer */
   const intervalId = setInterval(() => {
     try {
-      const now = Date.now();
+      const now = Date.now()
       for (const [id, entry] of activeContexts) {
         if (now - entry.createdAt > maxContextAgeMs) {
           logger.warn(
             `[Crawler] Reaping stale browser context for job ${id} (age: ${Math.round((now - entry.createdAt) / 1000)}s)`,
-          );
+          )
           void raceWith<boolean>(
             entry.context
               .close()
               .then(() => true)
               .catch((e: unknown) => {
                 logger.warn(
-                  `[Crawler] Failed to close stale context for job ${id}: ${e}`,
-                );
-                return true;
+                  `[Crawler] Failed to close stale context for job ${id}: ${e instanceof Error ? e.message : String(e)}`,
+                )
+                return true
               }),
             timeoutRace<boolean>(CONTEXT_CLOSE_TIMEOUT_MS, () => false),
-          ).then((contextClosed) => {
+          ).then(contextClosed => {
             // Protect against deleting a newer context if the job id gets reused.
             if (!contextClosed) {
-              logger.warn(
-                `[Crawler] Timed out closing stale context for job ${id} — keeping in active set for retry`,
-              );
-              return;
+              logger.warn(`[Crawler] Timed out closing stale context for job ${id}; keeping in active set for retry`)
+              return
             }
             if (activeContexts.get(id) === entry) {
-              activeContexts.delete(id);
+              activeContexts.delete(id)
             }
-          });
+          })
         }
       }
     } catch (e) {
       logger.error(
-        `[Crawler] caught an unexpected error while reaping stale browser contexts: ${e}`,
-      );
+        `[Crawler] caught an unexpected error while reaping stale browser contexts: ${e instanceof Error ? e.message : String(e)}`,
+      )
     }
-  }, 60_000 * 5);
-  exitAbortController.signal.addEventListener(
-    "abort",
-    () => clearInterval(intervalId),
-    {
-      once: true,
-    },
-  );
+  }, 60_000 * 5)
+  exitAbortController.signal.addEventListener('abort', () => clearInterval(intervalId), {
+    once: true,
+  })
 }
 
 /**
@@ -208,116 +185,104 @@ function startContextReaper() {
  * every crawl hangs. Advertise the bare Playwright version patchright tracks.
  */
 function getPlaywrightClientUserAgent(): string {
-  const { version } = createRequire(import.meta.url)(
-    "patchright/package.json",
-  ) as { version: string };
-  return `Playwright/${version.replace(/^v/, "")}`;
+  const { version } = createRequire(import.meta.url)('patchright/package.json') as { version: string }
+  return `Playwright/${version.replace(/^v/, '')}`
 }
 
 export async function startBrowserInstance() {
-  if (serverConfig.crawler.browserWebSocketUrl) {
+  if (serverConfig.crawler.browserWebSocketUrl !== undefined && serverConfig.crawler.browserWebSocketUrl.length > 0) {
     logger.info(
       `[Crawler] Connecting to existing browser websocket address: ${redactUrlCredentials(serverConfig.crawler.browserWebSocketUrl)}`,
-    );
-    return await chromium.connect(serverConfig.crawler.browserWebSocketUrl, {
+    )
+    return chromium.connect(serverConfig.crawler.browserWebSocketUrl, {
       timeout: 5000,
-      headers: { "User-Agent": getPlaywrightClientUserAgent() },
-    });
-  } else if (serverConfig.crawler.browserWebUrl) {
+      headers: { 'User-Agent': getPlaywrightClientUserAgent() },
+    })
+  } else if (serverConfig.crawler.browserWebUrl !== undefined && serverConfig.crawler.browserWebUrl.length > 0) {
     logger.info(
       `[Crawler] Connecting to existing browser instance: ${redactUrlCredentials(serverConfig.crawler.browserWebUrl)}`,
-    );
+    )
 
-    const webUrl = new URL(serverConfig.crawler.browserWebUrl);
-    const { address } = await dns.promises.lookup(webUrl.hostname);
-    setUrlHostnameFromResolvedAddress(webUrl, address);
-    logger.info(
-      `[Crawler] Successfully resolved IP address, new address: ${redactUrlCredentials(webUrl.toString())}`,
-    );
+    const webUrl = new URL(serverConfig.crawler.browserWebUrl)
+    const { address } = await dns.promises.lookup(webUrl.hostname)
+    setUrlHostnameFromResolvedAddress(webUrl, address)
+    logger.info(`[Crawler] Successfully resolved IP address, new address: ${redactUrlCredentials(webUrl.toString())}`)
 
-    return await chromium.connectOverCDP(webUrl.toString(), {
+    return chromium.connectOverCDP(webUrl.toString(), {
       timeout: 5000,
-    });
+    })
   } else {
-    logger.info(`Running in browserless mode`);
-    return undefined;
+    logger.info(`Running in browserless mode`)
+    return undefined
   }
 }
 
 async function launchBrowser() {
-  globalBrowser = undefined;
+  globalBrowser = undefined
   await browserMutex.runExclusive(async () => {
-    const globalBrowserResult = await tryCatch(startBrowserInstance());
+    const globalBrowserResult = await tryCatch(startBrowserInstance())
     if (globalBrowserResult.error) {
       logger.error(
         `[Crawler] Failed to connect to the browser instance, will retry in 5 secs: ${globalBrowserResult.error.stack}`,
-      );
+      )
       if (exitAbortController.signal.aborted) {
-        logger.info("[Crawler] We're shutting down so won't retry.");
-        return;
+        logger.info("[Crawler] We're shutting down so won't retry.")
+        return
       }
       setTimeout(() => {
-        launchBrowser();
-      }, 5000);
-      return;
+        void launchBrowser()
+      }, 5000)
+      return
     }
-    globalBrowser = globalBrowserResult.data;
-    globalBrowser?.on("disconnected", () => {
+    globalBrowser = globalBrowserResult.data
+    globalBrowser?.on('disconnected', () => {
       if (exitAbortController.signal.aborted) {
-        logger.info(
-          "[Crawler] The Playwright browser got disconnected. But we're shutting down so won't restart it.",
-        );
-        return;
+        logger.info("[Crawler] The Playwright browser got disconnected. But we're shutting down so won't restart it.")
+        return
       }
-      logger.info(
-        "[Crawler] The Playwright browser got disconnected. Will attempt to launch it again.",
-      );
-      launchBrowser();
-    });
-  });
+      logger.info('[Crawler] The Playwright browser got disconnected. Will attempt to launch it again.')
+      void launchBrowser()
+    })
+  })
 }
 
 async function loadAdblocker(): Promise<void> {
   if (!serverConfig.crawler.enableAdblocker) {
-    return;
+    return
   }
-  logger.info("[crawler] Loading adblocker ...");
+  logger.info('[crawler] Loading adblocker ...')
   const globalBlockerResult = await tryCatch(
     PlaywrightBlocker.fromPrebuiltFull(fetchWithProxy, {
-      path: path.join(os.tmpdir(), "karakeep_adblocker.bin"),
+      path: path.join(os.tmpdir(), 'litekeep_adblocker.bin'),
       read: fs.readFile,
       write: fs.writeFile,
     }),
-  );
+  )
   if (globalBlockerResult.error) {
-    logger.error(
-      `[crawler] Failed to load adblocker. Will not be blocking ads: ${globalBlockerResult.error}`,
-    );
+    logger.error(`[crawler] Failed to load adblocker. Will not be blocking ads: ${globalBlockerResult.error}`)
   } else {
-    globalBlocker = globalBlockerResult.data;
+    globalBlocker = globalBlockerResult.data
   }
 }
 
 async function loadCookiesFromFile(): Promise<void> {
   try {
-    const path = serverConfig.crawler.browserCookiePath;
-    if (!path) {
-      logger.info(
-        "[Crawler] Not defined in the server configuration BROWSER_COOKIE_PATH",
-      );
-      return;
+    const cookiePath = serverConfig.crawler.browserCookiePath
+    if (cookiePath === undefined || cookiePath.length === 0) {
+      logger.info('[Crawler] Not defined in the server configuration BROWSER_COOKIE_PATH')
+      return
     }
-    const data = await fs.readFile(path, "utf8");
-    const cookies = JSON.parse(data);
-    globalCookies = cookiesSchema.parse(cookies);
+    const data = await fs.readFile(cookiePath, 'utf8')
+    const cookies: unknown = JSON.parse(data)
+    globalCookies = cookiesSchema.parse(cookies)
   } catch (error) {
-    logger.error("Failed to read or parse cookies file:", error);
+    logger.error('Failed to read or parse cookies file:', error)
     if (error instanceof z.ZodError) {
-      logger.error("[Crawler] Invalid cookie file format:", error.issues);
+      logger.error('[Crawler] Invalid cookie file format:', error.issues)
     } else {
-      logger.error("[Crawler] Failed to read or parse cookies file:", error);
+      logger.error('[Crawler] Failed to read or parse cookies file:', error)
     }
-    throw error;
+    throw error
   }
 }
 
@@ -327,15 +292,13 @@ async function loadCookiesFromFile(): Promise<void> {
  * stale-context reaper.
  */
 export async function initializeBrowserEnvironment(): Promise<void> {
-  await loadAdblocker();
-  loadAutoconsent();
+  await loadAdblocker()
+  loadAutoconsent()
   if (!serverConfig.crawler.browserConnectOnDemand) {
-    await launchBrowser();
+    await launchBrowser()
   } else {
-    logger.info(
-      "[Crawler] Browser connect on demand is enabled, won't proactively start the browser instance",
-    );
+    logger.info("[Crawler] Browser connect on demand is enabled, won't proactively start the browser instance")
   }
-  await loadCookiesFromFile();
-  startContextReaper();
+  await loadCookiesFromFile()
+  startContextReaper()
 }

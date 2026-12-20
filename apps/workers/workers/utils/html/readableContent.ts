@@ -1,119 +1,128 @@
+import type { ReaderViewAssessment } from './readerViewAssessment'
 // Readable content extraction and sanitization for the HTML parsing subprocess.
 // Kept apart from the subprocess script so that it can load this module (with
 // linkedom, jsdom, and Defuddle, which are slow to load) only when it needs it.
-import { Readability } from "@mozilla/readability";
-import { DefuddleClass } from "defuddle/node";
-import DOMPurify from "dompurify";
-import { JSDOM } from "jsdom";
-import { parseHTML } from "linkedom";
+import { Readability } from '@mozilla/readability'
+import { DefuddleClass } from 'defuddle/node'
+import DOMPurify from 'dompurify'
+import { JSDOM } from 'jsdom'
+import { parseHTML } from 'linkedom'
+import { stripNonContentMarkupForDom } from './htmlPreprocess'
+import { assessReaderView, unavailableReaderViewAssessment } from './readerViewAssessment'
+import { getSiteAdapters } from './sites'
 
-import { stripNonContentMarkupForDom } from "./htmlPreprocess";
-import type { ReaderViewAssessment } from "./readerViewAssessment";
-import { getSiteAdapters } from "./sites";
-import {
-  assessReaderView,
-  unavailableReaderViewAssessment,
-} from "./readerViewAssessment";
-
-interface MutableDocumentShim {
-  styleSheets?: unknown[];
-  URL?: string;
-  defaultView?: {
-    getComputedStyle?: () => { display: string };
-  } | null;
-}
-
-function attachDocumentUrls(
-  document: Document,
-  url: string,
-  baseUri: string,
-): void {
-  const shim = document as unknown as MutableDocumentShim;
-  shim.URL = url;
-  Object.defineProperty(document, "documentURI", {
+function attachDocumentUrls(document: Document, url: string, baseUri: string): void {
+  Object.defineProperty(document, 'URL', {
     value: url,
     configurable: true,
-  });
-  Object.defineProperty(document, "baseURI", {
+    writable: true,
+  })
+  Object.defineProperty(document, 'documentURI', {
+    value: url,
+    configurable: true,
+  })
+  Object.defineProperty(document, 'baseURI', {
     value: baseUri,
     configurable: true,
-  });
+  })
+}
+
+function shouldLeaveChildOutsideBody(child: ChildNode, hasBody: boolean): boolean {
+  if (child.nodeType === 1 && (child as Element).tagName === 'HEAD') {
+    return true
+  }
+  return hasBody && child.nodeType === 3 && (child.textContent ?? '').trim().length === 0
+}
+
+function insertChildInBodyOrder(
+  body: Element,
+  child: ChildNode,
+  firstBodyChild: ChildNode | null,
+  seenBody: boolean,
+): void {
+  if (!seenBody && firstBodyChild !== null) {
+    body.insertBefore(child, firstBodyChild)
+  } else {
+    body.appendChild(child)
+  }
+}
+
+function ensureHtmlAndBodyContainers(document: Document): void {
+  const root = document.documentElement
+  if (root === null) {
+    return
+  }
+  const existingContainer = Array.from(root.children).find(el => el.tagName === 'BODY' || el.tagName === 'FRAMESET')
+  if (existingContainer !== undefined && existingContainer.tagName !== 'BODY') {
+    return
+  }
+  let body = existingContainer ?? null
+  const firstBodyChild = body?.firstChild ?? null
+  let seenBody = false
+  for (const child of Array.from(root.childNodes)) {
+    if (child === body) {
+      seenBody = true
+      continue
+    }
+    if (shouldLeaveChildOutsideBody(child, body !== null)) {
+      continue
+    }
+    if (body === null) {
+      body = document.createElement('body')
+      root.appendChild(body)
+    }
+    insertChildInBodyOrder(body, child, firstBodyChild, seenBody)
+  }
+  if (body === null) {
+    root.appendChild(document.createElement('body'))
+  }
 }
 
 /**
- * Parses HTML with linkedom (Defuddle's default Node DOM — significantly
- * faster and lighter than JSDOM on large pages) and applies the minimal DOM
- * shims expected by Defuddle and Readability.
+ * Parses HTML with linkedom (Defuddle's fast Node DOM) and applies the minimal
+ * DOM shims expected by Defuddle and Readability.
  */
 function parseSourceDocument(html: string, url: string): Document {
-  let { document } = parseHTML(html);
+  let { document } = parseHTML(html)
   // Unlike JSDOM, linkedom doesn't synthesize `<html>`/`<body>` wrappers for
   // fragments or empty strings, and leaves omitted-`<body>` or post-`</body>`
   // content as direct children of `<html>` (which breaks Defuddle and causes
   // Readability's `BODY` ancestor walk to throw). Ensure we always have an
   // `<html>` root with every non-`<head>` child inside `<body>`.
-  if (document.documentElement?.tagName !== "HTML") {
+  if (document.documentElement?.tagName !== 'HTML') {
     const wrapped = /<body[\s>/]/i.test(html)
       ? `<!doctype html><html>${html}</html>`
-      : `<!doctype html><html><head></head><body>${html}</body></html>`;
-    ({ document } = parseHTML(wrapped));
+      : `<!doctype html><html><head></head><body>${html}</body></html>`
+    ;({ document } = parseHTML(wrapped))
   }
-  const root = document.documentElement;
-  if (root) {
-    const existingContainer = Array.from(root.children).find(
-      (el) => el.tagName === "BODY" || el.tagName === "FRAMESET",
-    );
-    if (!existingContainer || existingContainer.tagName === "BODY") {
-      let body = existingContainer ?? null;
-      const firstBodyChild = body?.firstChild ?? null;
-      let seenBody = false;
-      for (const child of Array.from(root.childNodes)) {
-        if (child === body) {
-          seenBody = true;
-          continue;
-        }
-        if (child.nodeType === 1 && (child as Element).tagName === "HEAD") {
-          continue;
-        }
-        if (body && child.nodeType === 3 && !(child.textContent ?? "").trim()) {
-          continue;
-        }
-        if (!body) {
-          body = document.createElement("body");
-          root.appendChild(body);
-        }
-        if (!seenBody && firstBodyChild) {
-          body.insertBefore(child, firstBodyChild);
-        } else {
-          body.appendChild(child);
-        }
-      }
-      if (!body) {
-        root.appendChild(document.createElement("body"));
-      }
-    }
+  ensureHtmlAndBodyContainers(document)
+
+  if (Reflect.get(document, 'styleSheets') === undefined) {
+    Object.defineProperty(document, 'styleSheets', {
+      value: [],
+      configurable: true,
+      writable: true,
+    })
+  }
+  if (document.defaultView !== null && Reflect.get(document.defaultView, 'getComputedStyle') === undefined) {
+    Object.defineProperty(document.defaultView, 'getComputedStyle', {
+      value: () => ({ display: '' }),
+      configurable: true,
+      writable: true,
+    })
   }
 
-  const doc = document as unknown as Document;
-  const shim = document as unknown as MutableDocumentShim;
-  if (!shim.styleSheets) {
-    shim.styleSheets = [];
-  }
-  if (shim.defaultView && !shim.defaultView.getComputedStyle) {
-    shim.defaultView.getComputedStyle = () => ({ display: "" });
-  }
-
-  let baseUri = url;
-  const baseHref = doc.querySelector("base[href]")?.getAttribute("href");
-  if (baseHref) {
+  let baseUri = url
+  const baseHref = document.querySelector('base[href]')?.getAttribute('href')
+  if (baseHref !== undefined && baseHref !== null && baseHref.length > 0) {
     try {
-      baseUri = new URL(baseHref, url).href;
+      baseUri = new URL(baseHref, url).href
     } catch {
       // Ignore invalid <base href> values and keep the page URL.
     }
   }
-  attachDocumentUrls(doc, url, baseUri);
-  return doc;
+  attachDocumentUrls(document, url, baseUri)
+  return document
 }
 
 /**
@@ -127,52 +136,44 @@ function parseSourceDocument(html: string, url: string): Document {
  * article retains the actual image URLs.
  */
 const LAZY_SRC_ATTRS = [
-  "data-src",
-  "data-actualsrc",
-  "data-srv",
-  "data-original",
-  "data-lazy",
-  "data-lazyload",
-  "data-img-src",
-  "data-url",
-];
+  'data-src',
+  'data-actualsrc',
+  'data-srv',
+  'data-original',
+  'data-lazy',
+  'data-lazyload',
+  'data-img-src',
+  'data-url',
+]
 
+// Tiny data-URI images are commonly lazy-load placeholders; real inlined GIF/PNG assets are much larger.
 function isPlaceholderDataImage(src: string): boolean {
-  // Tiny data-URI images are commonly used as lazy-load placeholders. Do not
-  // treat every data:image/gif as a placeholder: SingleFile and some sites
-  // inline real GIF assets as data URIs, and replacing those with a lazy
-  // attribute URL makes the saved reader content depend on the remote image.
-  // 200 chars is a deliberately generous cutoff: a 1x1 transparent GIF/PNG
-  // placeholder is only ~60-100 chars, while a real inlined image is many KB,
-  // so anything under this limit is safely a placeholder rather than an asset.
-  const PLACEHOLDER_MAX_LENGTH = 200;
-  const normalizedSrc = src.replace(/\s/g, "").toLowerCase();
+  const PLACEHOLDER_MAX_LENGTH = 200
+  const normalizedSrc = src.replace(/\s/g, '').toLowerCase()
   return (
     normalizedSrc.length <= PLACEHOLDER_MAX_LENGTH &&
-    (normalizedSrc.startsWith("data:image/gif") ||
-      normalizedSrc.startsWith("data:image/png"))
-  );
+    (normalizedSrc.startsWith('data:image/gif') || normalizedSrc.startsWith('data:image/png'))
+  )
 }
 
 function normalizeLazyLoadImages(document: Document): void {
-  const images = document.querySelectorAll("img");
+  const images = document.querySelectorAll('img')
   for (const img of images) {
     // Only fill in src if it is absent or a known tiny placeholder. Real
     // inlined GIF/PNG data URIs must be preserved so archived content keeps
     // the saved image rather than falling back to a remote lazy-load URL.
-    const currentSrc = img.getAttribute("src") ?? "";
-    const needsSrc =
-      !currentSrc || currentSrc === "#" || isPlaceholderDataImage(currentSrc);
+    const currentSrc = img.getAttribute('src') ?? ''
+    const needsSrc = !currentSrc || currentSrc === '#' || isPlaceholderDataImage(currentSrc)
 
     if (!needsSrc) {
-      continue;
+      continue
     }
 
     for (const attr of LAZY_SRC_ATTRS) {
-      const value = img.getAttribute(attr);
-      if (value && value.trim() && !value.startsWith("data:")) {
-        img.setAttribute("src", value.trim());
-        break;
+      const value = img.getAttribute(attr)
+      if (value !== null && value.trim().length > 0 && !value.startsWith('data:')) {
+        img.setAttribute('src', value.trim())
+        break
       }
     }
   }
@@ -192,17 +193,17 @@ function runDefuddle(document: Document, url: string): string | null {
     url,
     useAsync: false,
     fetch: () => {
-      throw new Error("Defuddle attempted a network request");
+      throw new Error('Defuddle attempted a network request')
     },
-  }).parse();
-  return result.content || null;
+  }).parse()
+  return result.content || null
 }
 
 function runReadability(document: Document, url: string): string | null {
-  const clone = document.cloneNode(true) as Document;
-  attachDocumentUrls(clone, url, document.baseURI || url);
-  const result = new Readability(clone).parse();
-  return typeof result?.content === "string" ? result.content : null;
+  const clone = document.cloneNode(true) as Document
+  attachDocumentUrls(clone, url, document.baseURI || url)
+  const result = new Readability(clone).parse()
+  return typeof result?.content === 'string' ? result.content : null
 }
 
 /**
@@ -213,10 +214,7 @@ function runReadability(document: Document, url: string): string | null {
  * comes back empty).
  */
 function hasVisibleContent(root: HTMLElement): boolean {
-  return (
-    !!root.textContent?.trim() ||
-    !!root.querySelector("img, picture, video, audio, iframe, svg")
-  );
+  return !!root.textContent?.trim() || !!root.querySelector('img, picture, video, audio, iframe, svg')
 }
 
 export function extractReadableContent(
@@ -224,41 +222,39 @@ export function extractReadableContent(
   url: string,
   opts?: { alreadyPreprocessed?: boolean },
 ): {
-  readableContent: { content: string } | null;
-  readerViewAssessment: ReaderViewAssessment;
+  readableContent: { content: string } | null
+  readerViewAssessment: ReaderViewAssessment
 } {
-  const domHtml = opts?.alreadyPreprocessed
-    ? htmlContent
-    : stripNonContentMarkupForDom(htmlContent);
-  const sourceDocument = parseSourceDocument(domHtml, url);
+  const domHtml = opts?.alreadyPreprocessed ? htmlContent : stripNonContentMarkupForDom(htmlContent)
+  const sourceDocument = parseSourceDocument(domHtml, url)
   // Keep JSDOM for DOMPurify sanitization so mXSS defenses rely on a full
   // HTML5 parser (only the smaller extracted article HTML passes through it).
-  const purifyWindow = new JSDOM("").window;
+  const purifyWindow = new JSDOM('').window
   try {
-    normalizeLazyLoadImages(sourceDocument);
+    normalizeLazyLoadImages(sourceDocument)
     for (const adapter of getSiteAdapters(url)) {
-      adapter.prepareDocument?.(sourceDocument);
+      adapter.prepareDocument?.(sourceDocument)
     }
-    const purify = DOMPurify(purifyWindow);
+    const purify = DOMPurify(purifyWindow)
     // Defuddle clones internally and leaves `sourceDocument` intact;
     // Readability mutates its input, so only the fallback clones the document.
     const extractors = [
       () => runDefuddle(sourceDocument, url),
       // Fallback for the rare pages where Defuddle extracts nothing.
       () => runReadability(sourceDocument, url),
-    ];
+    ]
 
-    let purifiedHTML: string | null = null;
+    let purifiedHTML: string | null = null
     for (const extract of extractors) {
-      const content = extract();
+      const content = extract()
       if (content === null) {
-        continue;
+        continue
       }
-      const sanitized = purify.sanitize(content);
-      purifyWindow.document.body.innerHTML = sanitized;
+      const sanitized = purify.sanitize(content)
+      purifyWindow.document.body.innerHTML = sanitized
       if (hasVisibleContent(purifyWindow.document.body)) {
-        purifiedHTML = sanitized;
-        break;
+        purifiedHTML = sanitized
+        break
       }
     }
 
@@ -266,19 +262,15 @@ export function extractReadableContent(
       return {
         readableContent: null,
         readerViewAssessment: unavailableReaderViewAssessment(),
-      };
+      }
     }
 
     return {
       readableContent: { content: purifiedHTML },
-      readerViewAssessment: assessReaderView(
-        sourceDocument,
-        purifyWindow.document,
-        url,
-      ),
-    };
+      readerViewAssessment: assessReaderView(sourceDocument, purifyWindow.document, url),
+    }
   } finally {
-    purifyWindow.close();
+    purifyWindow.close()
   }
 }
 
@@ -292,26 +284,20 @@ export function sanitizeProvidedContent(
   url: string,
   opts?: { alreadyPreprocessed?: boolean },
 ): {
-  readableContent: { content: string };
-  readerViewAssessment: ReaderViewAssessment;
+  readableContent: { content: string }
+  readerViewAssessment: ReaderViewAssessment
 } {
-  const purifyWindow = new JSDOM("").window;
+  const purifyWindow = new JSDOM('').window
   try {
-    const purifiedHTML = DOMPurify(purifyWindow).sanitize(contentHtml);
-    purifyWindow.document.body.innerHTML = purifiedHTML;
-    const domHtml = opts?.alreadyPreprocessed
-      ? sourceHtml
-      : stripNonContentMarkupForDom(sourceHtml);
-    const sourceDocument = parseSourceDocument(domHtml, url);
+    const purifiedHTML = DOMPurify(purifyWindow).sanitize(contentHtml)
+    purifyWindow.document.body.innerHTML = purifiedHTML
+    const domHtml = opts?.alreadyPreprocessed ? sourceHtml : stripNonContentMarkupForDom(sourceHtml)
+    const sourceDocument = parseSourceDocument(domHtml, url)
     return {
       readableContent: { content: purifiedHTML },
-      readerViewAssessment: assessReaderView(
-        sourceDocument,
-        purifyWindow.document,
-        url,
-      ),
-    };
+      readerViewAssessment: assessReaderView(sourceDocument, purifyWindow.document, url),
+    }
   } finally {
-    purifyWindow.close();
+    purifyWindow.close()
   }
 }

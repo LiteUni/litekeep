@@ -1,111 +1,66 @@
-# Karakeep Project Overview
+# LiteKeep Project Overview
 
-This document provides context about the Karakeep project for the different agents.
+This document provides context about the LiteKeep monorepo for AI agents and contributors (`CLAUDE.md` and `GEMINI.md` symlink here).
 
-## Project Overview
+## Stack
 
-Karakeep is a monorepo project managed with Turborepo. It is a "read-it-later" bookmarking application with a focus on collecting and organizing information. The project is built with a modern tech stack, including:
+- **Web & Browser Extension:** Solid.js v2, Tailwind CSS v4, Vite (`apps/web`, `apps/browser-extension`)
+- **API Server:** Standalone Hono v5 HTTP server with Better Auth (`apps/server`)
+- **Core Services & DB:** Shared business logic (`packages/core`), Drizzle ORM on SQLite (`packages/db`), pluggable backends (`packages/plugins`), shared schemas & config (`packages/shared`)
+- **Workers, CLI & MCP:** Background workers (`apps/workers`), `clerc` CLI (`apps/cli`), MCP server (`apps/mcp`)
+- **API Contract & Tooling:** OpenAPI spec (`packages/open-api`), typed fetch SDK (`packages/sdk`), E2E suite (`packages/e2e_tests`), devenv, pnpm workspaces, oxfmt, oxlint (`@mzwing/oxc-config`), knip, Vitest 5, tsdown, Changesets
 
-- **Frontend:** Next.js, React, TypeScript, Tailwind CSS
-- **Backend:** Hono (a lightweight web framework), tRPC
-- **Database:** Drizzle ORM on SQLite
-- **Tooling:** Oxfmt, oxlint, Vitest, pnpm
-
-## Project Structure
-
-The project is organized into `apps` and `packages`:
+## Repository Structure
 
 ### Applications (`apps/`)
 
-- **`web`:** The main web application, built with Next.js.
-- **`browser-extension`:** The browser extension for saving content to Karakeep (Chrome, Firefox, Safari).
-- **`cli`:** A command-line interface for interacting with the service.
-- **`landing`:** A landing page for the project.
-- **`mobile`:** The iOS and Android app, built with Expo / React Native.
-- **`mcp`:** The Model Context Protocol (MCP) server to communicate with Karakeep.
-- **`workers`:** Background workers for processing tasks.
+- `server`: Standalone Hono v5 server (`@liteuni/litekeep-server`) serving `/api/*`, `/.well-known/*`, and static frontend assets from `WEB_DIST_DIR` or `../web/dist`
+- `web`: Solid.js v2 SPA (`@liteuni/litekeep-web`), built with Vite into `dist/`
+- `workers`: Background queue workers (`@liteuni/litekeep-workers`) for crawling, inference, embeddings, search indexing, rules, RSS feeds, and backups
+- `browser-extension`: Chrome/Firefox MV3 extension (`@liteuni/litekeep-browser-extension`) built with Solid.js v2 and `@crxjs/vite-plugin`
+- `cli`: Publishable `clerc` CLI (`@liteuni/litekeep-cli`)
+- `mcp`: Publishable MCP server (`@liteuni/litekeep-mcp`)
 
-### Packages (`packages/`)
+### Packages (`packages/`) & Tools (`tools/`)
 
-- **`api`:** The main API, built with Hono and tRPC.
-- **`db`:** Database schema and migrations, using Drizzle ORM.
-- **`e2e_tests`:** End-to-end tests for the project.
-- **`open-api`:** OpenAPI specifications for the API.
-- **`plugins`:** Pluggable backends (queue, asset store, search, rate limiting, vector store).
-- **`sdk`:** A software development kit for interacting with the API.
-- **`shared`:** Shared code and types between packages.
-- **`shared-react`:** Shared React components and hooks.
-- **`shared-server`:** Shared logic that's meant to be used on the server-side.
-- **`trpc`:** tRPC router and procedures. Most of the business logic is here.
-
-### Docs
-
-- **docs/docs/03-configuration.md**: Explains configuration options for the project.
+- `shared`: Config, Zod schemas, search query parser, inference clients, import/export, shared helpers (`@liteuni/litekeep-shared`)
+- `db`: SQLite schema, Drizzle migrations, and migration bundle (`@liteuni/litekeep-db`)
+- `plugins`: Queue, asset store, search, vector store, and rate limit plugins (`@liteuni/litekeep-plugins`)
+- `core`: Domain services, Better Auth & API key auth, email, storage, queues, metrics, tracing, rule engine (`@liteuni/litekeep-core`)
+- `open-api`: OpenAPI 3.1 generator and committed spec (`@liteuni/litekeep-open-api`)
+- `sdk`: TypeScript `openapi-fetch` client generated from the OpenAPI spec (`@liteuni/litekeep-sdk`)
+- `e2e_tests`: Vitest + Playwright + Docker E2E test suite (`@liteuni/litekeep-e2e-tests`)
+- `tools/seed-snapshot`: Seed snapshot generator and applier (`@liteuni/litekeep-seed-snapshot`)
+- `tools/compare-models`: Tagging model comparison CLI (`@liteuni/litekeep-compare-models`)
 
 ## Development Workflow
 
-- **Package Manager:** pnpm
-- **Build System:** Turborepo
-- **Code Formatting:** Oxfmt
-- **Linting:** oxlint
-- **Testing:** Vitest
+Run toolchain commands inside `devenv`:
 
-## Other info
+```sh
+devenv shell -- pnpm <script>
+```
 
-- This project uses shadcn/ui. The shadcn components in the web app are in `apps/web/components/ui`.
-- This project uses Tailwind CSS.
-- For the mobile app, we use [expo](https://expo.dev/).
-- Skills in `.agents/skills`: `dev-env` (run web + workers in a worktree and log in as the seeded user) and `fill-translations` (sync locales from English).
+Common root scripts:
 
-### Common Commands
+- `pnpm build`: Build all workspace packages and apps
+- `pnpm dev`: Run `server`, `web`, and `workers` in parallel
+- `pnpm typecheck`: Typecheck Node config and all workspaces
+- `pnpm lint` / `pnpm lint:fix`: Run oxlint across the repository
+- `pnpm format` / `pnpm format:check`: Format or verify formatting with oxfmt
+- `pnpm knip`: Detect unused files, exports, and dependencies
+- `pnpm test`: Run Vitest unit tests across workspace projects
+- `pnpm db:generate -- --name <change>` / `pnpm db:migrate` / `pnpm db:migrate:queue`: Generate or run SQLite migrations
+- `pnpm dev:worktree`: Set up and run `workers`, `server`, and `web` on conflict-free ports; see `.agents/skills/dev-env/SKILL.md`
 
-- `pnpm typecheck`: Typecheck the codebase.
-- `pnpm lint`: Lint the codebase.
-- `pnpm lint:fix`: Fix linting issues.
-- `pnpm format`: Format the codebase.
-- `pnpm format:fix`: Fix formatting issues.
-- `pnpm test`: Run tests.
-- To scope any of the above to one package, pass a turbo filter: `pnpm typecheck --filter=@karakeep/web` (prefer this over `pnpm --filter`).
-- `pnpm db:generate --name description_of_schema_change`: db migration after making schema changes
+Filter any command to one package with `pnpm --filter @liteuni/litekeep-<pkg> run <script>`.
 
-Starting services:
-- `pnpm dev:worktree`: Start web + workers in a git worktree, avoiding port and DB clashes with other worktrees. See the `dev-env` skill.
-- `pnpm web`: Start the web application (this doesn't return, unless you kill it).
-- `pnpm workers`: Starts the background workers (this doesn't return, unless you kill it).
+## Conventions
 
-## How to work in this repo
-
-### Keep changes small
-
-- Build the simplest version that solves the problem and is easy to review. If complexity grows, propose cutting scope or corner cases before adding machinery.
-- Keep one concern per change. Leave unrelated code, formatting, copy and translations alone; report unrelated bugs separately.
-- Fix the cause where it belongs. Remove unused code and dependencies instead of adding workarounds around them.
-- Keep the main flow easy to follow. Add helpers, modules, error handling and tracing only when they clarify enough to justify their cost.
-
-### Work with the framework
-
-- Follow the framework's model of the app. If a solution bypasses it, stop and find the intended approach, or propose simplifying the feature.
-- Check official documentation, current releases and reported issues before claiming a limitation or patching a dependency.
-- Reuse existing helpers and standard components. Supply chain risk is real: add a dependency only when it's widely used and actively maintained, and when it's worth the ongoing cost.
-
-### Protect compatibility and production data
-
-- Keep API changes compatible both ways: old mobile and extension clients call new servers, and new clients call old servers. Explain and verify how the change handles both.
-- Design queries for a large multi-tenant SQLite database. Check index use, keep lookups targeted and avoid scans across users or redundant I/O.
-- Check permissions against each role's responsibilities and use the least privilege needed.
-- Make features requiring extra services opt-in through environment variables, preserving existing behavior by default. Keep mobile feature switches server-controlled.
-
-### Verify the actual behavior
-
-- Run the change; passing typechecks is not enough. For bug fixes, reproduce the failure before and verify the behavior after.
-- Match tests to risk. Avoid elaborate mocks or new internal exports for obvious fixes; give new subsystems coverage comparable to existing ones, and exercise core flows with varied scenarios.
-- Supply before/after screenshots for every visual change without being asked, in light and dark mode at desktop and phone widths. Inspect them yourself for contrast, spacing, alignment and missing styling on every affected page.
-- Exercise affected interactions in the browser, especially after shared component changes, and audit every callsite for behavior changes.
-- Verify against the dev environment's seed data (see the `dev-env` skill) rather than creating your own test data.
-- Verify mobile changes on iOS and Android, layout changes on tablets, and extension changes in supported browsers.
-
-### Preserve the product's conventions
-
-- Preserve established appearance, interactions and terminology unless a change is requested. Keep shared flows consistent across clients and respect platform conventions, including system gestures.
-- Keep UI copy short and plain, and use translation keys. English is the source of truth and the only special locale.
-- Add only English strings in feature PRs; other locales follow separately.
+- Keep changes minimal and single-concern; fix root causes and remove dead code instead of adding workarounds.
+- Keep `packages/open-api` and `packages/sdk` (`pnpm --filter @liteuni/litekeep-open-api run generate` and `pnpm --filter @liteuni/litekeep-sdk run generate`) in sync when API routes or schemas change.
+- Design SQLite queries for multi-tenant scale with targeted lookups and indexes.
+- Enforce role and ownership checks via `packages/core` auth/context helpers, and keep external services opt-in via environment variables.
+- Follow TypeScript 7 (`erasableSyntaxOnly`, `verbatimModuleSyntax`, `strict`) and Solid.js v2 conventions (`solid-js` + `@solidjs/web`, never destructure `props`).
+- Keep UI strings concise in `apps/web/src/i18n/en.json`.
+- Verify real runtime behavior (tests, migrations, browser UI screenshots/interactions against seed data), not only typechecks.

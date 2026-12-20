@@ -1,17 +1,11 @@
-import type { DequeuedJob } from "@karakeep/shared/queueing";
-import {
-  addLogFields,
-  getTracer,
-  withEventLog,
-  withSpan,
-  EventLogType,
-} from "@karakeep/shared-server";
+import type { EventLogType } from '@liteuni/litekeep-core/events'
+import type { DequeuedJob } from '@liteuni/litekeep-shared/queueing'
+import { addLogFields, withEventLog } from '@liteuni/litekeep-core/events'
+import { getTracer, withSpan } from '@liteuni/litekeep-core/tracing'
 
-const tracer = getTracer("@karakeep/workers");
+const tracer = getTracer('@liteuni/litekeep-workers')
 
-type WorkerRunFn<TData, TResult = void> = (
-  job: DequeuedJob<TData>,
-) => Promise<TResult>;
+type WorkerRunFn<TData, TResult = void> = (job: DequeuedJob<TData>) => Promise<TResult>
 
 /**
  * Wraps a worker run function with OpenTelemetry tracing.
@@ -33,19 +27,19 @@ export function withWorkerTracing<TData, TResult = void>(
   fn: WorkerRunFn<TData, TResult>,
 ): WorkerRunFn<TData, TResult> {
   return async (job: DequeuedJob<TData>): Promise<TResult> => {
-    return await withSpan(
+    return withSpan(
       tracer,
       name,
       {
         attributes: {
-          "job.id": job.id,
-          "job.priority": job.priority,
-          "job.runNumber": job.runNumber,
+          'job.id': job.id,
+          'job.priority': job.priority,
+          'job.runNumber': job.runNumber,
         },
       },
-      () => fn(job),
-    );
-  };
+      async () => fn(job),
+    )
+  }
 }
 
 export function withWorkerEventLog<TData, TResult = void>(
@@ -53,13 +47,13 @@ export function withWorkerEventLog<TData, TResult = void>(
   fn: WorkerRunFn<TData, TResult>,
 ): WorkerRunFn<TData, TResult> {
   return async (job: DequeuedJob<TData>): Promise<TResult> => {
-    return await withEventLog(name, async () => {
+    return withEventLog(name, async () => {
       addLogFields({
-        "job.id": job.id,
-        "job.priority": job.priority,
-        "job.run_number": job.runNumber,
-      });
-      return fn(job);
-    });
-  };
+        'job.id': job.id,
+        'job.priority': job.priority,
+        'job.run_number': job.runNumber,
+      })
+      return fn(job)
+    })
+  }
 }

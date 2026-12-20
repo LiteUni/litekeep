@@ -3,14 +3,14 @@ name: Chrome Image
 on:
   pull_request:
     paths:
-      - ".github/workflows/chrome.yml"
-      - "docker/chrome/**"
+      - '.github/workflows/chrome.yml'
+      - 'docker/chrome/**'
   push:
     branches:
       - main
     paths:
-      - ".github/workflows/chrome.yml"
-      - "docker/chrome/**"
+      - '.github/workflows/chrome.yml'
+      - 'docker/chrome/**'
   workflow_dispatch:
 
 concurrency:
@@ -18,7 +18,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 
 env:
-  IMAGE: ghcr.io/karakeep-app/karakeep-chrome
+  IMAGE: ghcr.io/liteuni/litekeep-chrome
   # Google Chrome version (amd64); arm64 images use Debian's Chromium.
   GOOGLE_CHROME_VERSION: 158.0.8127.88
   IMAGE_REVISION: r2
@@ -69,13 +69,13 @@ jobs:
           file: docker/chrome/Dockerfile
           load: true
           platforms: ${{ matrix.platform }}
-          tags: karakeep-chrome:build-check
+          tags: litekeep-chrome:build-check
 
   publish-architectures:
     name: Publish ${{ matrix.platform }}
     if: >-
       github.event_name == 'workflow_dispatch' &&
-      github.repository == 'karakeep-app/karakeep' &&
+      github.repository == 'LiteUni/litekeep' &&
       github.ref == 'refs/heads/main'
     needs:
       - metadata
@@ -138,7 +138,7 @@ jobs:
     name: Publish multi-architecture manifest
     if: >-
       github.event_name == 'workflow_dispatch' &&
-      github.repository == 'karakeep-app/karakeep' &&
+      github.repository == 'LiteUni/litekeep' &&
       github.ref == 'refs/heads/main'
     needs: publish-architectures
     environment: chrome-production

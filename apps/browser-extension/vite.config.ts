@@ -1,24 +1,30 @@
-import { crx } from "@crxjs/vite-plugin";
-import react from "@vitejs/plugin-react-swc";
-import { defineConfig } from "vite";
+import process from 'node:process'
+import { fileURLToPath } from 'node:url'
+import { crx } from '@crxjs/vite-plugin'
+import solid from '@solidjs/vite-plugin'
+import tailwindcss from '@tailwindcss/vite'
+import { defineConfig } from 'vite'
+import manifest from './manifest.json' with { type: 'json' }
 
-import manifest from "./manifest.json";
-
-// https://vitejs.dev/config/
 export default defineConfig({
   plugins: [
-    react(),
+    solid(),
+    tailwindcss(),
     crx({
       manifest,
-      browser: process.env.VITE_BUILD_FIREFOX ? "firefox" : "chrome",
+      browser:
+        process.env.VITE_BUILD_FIREFOX !== undefined && process.env.VITE_BUILD_FIREFOX !== '' ? 'firefox' : 'chrome',
       contentScripts: {
-        // Injected on demand with `chrome.scripting.executeScript({ files })`,
-        // which needs a self-contained classic script rather than crxjs's
-        // default loader (it imports the real module asynchronously).
-        standaloneFiles: ["src/content-scripts/singlefile-content-script.ts"],
+        // Standalone classic script for on-demand chrome.scripting.executeScript injection
+        standaloneFiles: ['src/content-scripts/singlefile-content-script.ts'],
       },
     }),
   ],
+  resolve: {
+    alias: {
+      '@': fileURLToPath(new URL('./src', import.meta.url)),
+    },
+  },
   server: {
     port: 5174,
     strictPort: true,
@@ -26,4 +32,8 @@ export default defineConfig({
       origin: [/chrome-extension:\/\//],
     },
   },
-});
+  build: {
+    outDir: 'dist',
+    emptyOutDir: true,
+  },
+})

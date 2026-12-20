@@ -1,51 +1,56 @@
 {
   "$schema": "https://json.schemastore.org/package.json",
-  "name": "@karakeep/sdk",
+  "name": "@liteuni/litekeep-sdk",
   "version": "0.36.0",
-  "description": "Typescript SDK for Karakeep",
-  "license": "GNU Affero General Public License version 3",
+  "description": "TypeScript SDK for LiteKeep",
   "keywords": [
-    "hoarder",
-    "karakeep",
+    "bookmark",
+    "litekeep",
     "sdk"
   ],
-  "main": "./src/index.ts",
-  "type": "module",
-  "publishConfig": {
-    "main": "./dist/index.js",
-    "types": "./dist/index.d.ts",
-    "exports": {
-      ".": {
-        "types": "./dist/index.d.ts",
-        "default": "./dist/index.js"
-      }
-    }
-  },
-  "devDependencies": {
-    "@karakeep/tsconfig": "workspace:^0.1.0",
-    "@tsconfig/node22": "^22.0.0",
-    "tsx": "^4.23.13",
-    "typescript": "^7.0.2",
-    "vite": "^8.3.0",
-    "vite-tsconfig-paths": "^6.1.1"
-  },
-  "//": "`generate` runs openapi-typescript through pnpm dlx on TypeScript 6 because openapi-typescript doesn't support TypeScript 7 yet (https://github.com/openapi-ts/openapi-typescript/issues/2841). Once a release does, make it a devDependency again and run it directly.",
-  "scripts": {
-    "build": "vite build && tsc -p tsconfig.build.json && node -e \"require('node:fs').copyFileSync('src/karakeep-api.d.ts', 'dist/karakeep-api.d.ts')\"",
-    "generate": "pnpm dlx --package=typescript@6.0.3 --package=openapi-typescript@7.13.0 openapi-typescript ../open-api/karakeep-openapi-spec.json -o src/karakeep-api.d.ts && oxfmt src/karakeep-api.d.ts",
-    "run": "node --import tsx src/index.ts",
-    "lint": "oxlint --ignore-path=../../.gitignore .",
-    "lint:fix": "oxlint --ignore-path=../../.gitignore . --fix",
-    "format": "oxfmt --ignore-path=../../.gitignore --ignore-path=./.gitignore --check .",
-    "format:fix": "oxfmt --ignore-path=../../.gitignore --ignore-path=./.gitignore .",
-    "typecheck": "tsc --noEmit"
-  },
+  "license": "AGPL-3.0",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/karakeep-app/karakeep.git",
+    "url": "git+https://github.com/LiteUni/litekeep.git",
     "directory": "packages/sdk"
   },
+  "files": [
+    "dist"
+  ],
+  "type": "module",
+  "main": "./dist/index.mjs",
+  "types": "./dist/index.d.mts",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "development": "./src/index.ts",
+      "default": "./dist/index.mjs"
+    }
+  },
+  "publishConfig": {
+    "main": "./dist/index.mjs",
+    "types": "./dist/index.d.mts",
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.mts",
+        "default": "./dist/index.mjs"
+      }
+    },
+    "access": "public"
+  },
+  "scripts": {
+    "build": "tsdown",
+    "generate": "pnpm dlx --package=typescript@6.0.3 --package=openapi-typescript@7.13.0 openapi-typescript ../open-api/litekeep-openapi-spec.json -o src/litekeep-api.d.ts",
+    "run": "node --import tsx src/index.ts",
+    "typecheck": "tsc --noEmit"
+  },
   "dependencies": {
-    "openapi-fetch": "^0.13.3"
+    "openapi-fetch": "^0.17.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "tsdown": "^0.23.11",
+    "tsx": "^4.23.16",
+    "typescript": "^7.1.2"
   }
 }

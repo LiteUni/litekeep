@@ -12,7 +12,7 @@ socat TCP4-LISTEN:9222,fork,reuseaddr TCP4:127.0.0.1:9223 &
 
 # Chrome's sandbox needs unprivileged user namespaces, which Docker's default
 # seccomp profile blocks, so it's opt-in (see README.md).
-if [ "${KARAKEEP_CHROME_SANDBOX:-false}" != "true" ]; then
+if [ "${LITEKEEP_CHROME_SANDBOX:-false}" != "true" ]; then
   set -- --no-sandbox "$@"
 fi
 
@@ -20,7 +20,7 @@ fi
 # a browser without WebGL is an easy headless tell.
 # no_new_privs keeps setuid binaries and file capabilities from granting
 # Chrome any more privileges.
-exec setpriv --no-new-privs karakeep-chrome \
+exec setpriv --no-new-privs litekeep-chrome \
   --headless=new \
   --no-first-run \
   --no-default-browser-check \

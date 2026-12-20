@@ -1,1 +1,4 @@
-@import "@karakeep/tailwind-config/globals.css";
+@import 'tailwindcss';
+@import './styles/tokens.css';
+
+@custom-variant dark (&:where(.dark, .dark *));

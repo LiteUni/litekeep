@@ -1,0 +1,204 @@
+export interface CommonEventLogFields {
+  timestamp: string
+  'event.name': string
+  actor: 'user' | 'system' | 'anonymous'
+  'job.id'?: string
+  'job.priority'?: number
+  'job.run_number'?: number
+  'user.id'?: string
+  'user.role'?: string | null
+  'user.ip'?: string
+  'auth.type'?: 'apiKey' | 'session' | 'internal'
+  'auth.apiKeyId'?: string
+  outcome: 'success' | 'failure'
+  duration: number
+  duration_ms?: number
+  'bookmark.id'?: string
+  'exception.type'?: string
+  'exception.message'?: string
+  'exception.stacktrace'?: string
+  'app.error_code'?: string
+  trace_id?: string
+  span_id?: string
+}
+
+type EventLogInternal =
+  | {
+      ['event.name']: 'crawlerWorker.run'
+      'crawler.url'?: string
+      'crawler.domain'?: string
+      'crawler.status_code'?: number | null
+      'crawler.proxy'?: string
+      'crawler.probe.metadata'?: 'extracted' | 'blocked_status' | 'challenge_page' | 'reused_stored' | 'failed'
+      'crawler.render_blocked'?: boolean
+    }
+  | {
+      ['event.name']: 'inferenceWorker.run'
+      'bookmark.id'?: string
+      'inference.type'?: 'tag' | 'summarize'
+      'inference.model'?: string
+      'inference.total_tokens'?: number
+      'bookmark.url'?: string
+      'bookmark.domain'?: string
+      'bookmark.content_type'?: string
+      'crawler.status_code'?: number | null
+      'inference.prompt.custom_count'?: number
+      'inference.prompt.size'?: number
+      'inference.summary.size'?: number
+      'inference.tagging.style'?: string
+      'inference.tagging.lang'?: string
+      'inference.tagging.num_generated_tags'?: number
+      'inference.tagging.num_potential_relevant_tags'?: number
+    }
+  | {
+      ['event.name']: 'bookmark.summarize'
+      'bookmark.id'?: string
+      'inference.model'?: string
+      'inference.total_tokens'?: number
+      'inference.prompt.custom_count'?: number
+      'inference.prompt.size'?: number
+      'inference.summary.size'?: number
+    }
+  | {
+      ['event.name']: 'feedWorker.run'
+      'feed.id'?: string
+      'feed.url'?: string
+      'feed.status_code'?: number
+      'feed.items_found'?: number
+      'feed.items_new'?: number
+      'feed.bookmarks_created'?: number
+      'feed.bookmarks_failed'?: number
+      'feed.skipped_quota'?: boolean
+    }
+  | {
+      ['event.name']: 'assetPreprocessingWorker.run'
+      'bookmark.id'?: string
+      'asset.type'?: string
+      'asset.size'?: number
+      'asset.content_type'?: string
+      'preprocessing.fix_mode'?: boolean
+      'preprocessing.changed'?: boolean
+    }
+  | {
+      ['event.name']: 'videoWorker.run'
+      'bookmark.id'?: string
+    }
+  | {
+      ['event.name']: 'webhookWorker.run'
+      'bookmark.id'?: string
+      'webhook.operation'?: string
+      'webhook.matching_count'?: number
+      'webhook.delivered_count'?: number
+      'webhook.failed_count'?: number
+    }
+  | {
+      ['event.name']: 'ruleEngineWorker.run'
+      'bookmark.id'?: string
+      'rule_engine.events_count'?: number
+      'rule_engine.matched_count'?: number
+    }
+  | {
+      ['event.name']: 'searchWorker.run'
+      'search.op'?: 'index' | 'delete' | 'delete_user'
+      'bookmark.id'?: string
+      'search.document_size'?: number
+    }
+  | {
+      ['event.name']: 'embeddingsWorker.run'
+      'bookmark.id'?: string
+      'embedding.mode'?: 'embed' | 'index' | 'delete' | 'delete_user'
+      'embedding.text_size'?: number
+      'embedding.prompt_tokens'?: number
+      'embedding.total_tokens'?: number
+    }
+  | {
+      ['event.name']: 'backupWorker.run'
+      'backup.id'?: string
+      'backup.bookmark_count'?: number
+      'backup.uncompressed_size'?: number
+      'backup.compressed_size'?: number
+    }
+  | {
+      ['event.name']: 'user.login'
+      'user.id'?: string
+      'auth.provider'?: 'credentials' | 'oauth'
+      'login.method'?: 'credentials' | 'oauth' | 'apiKey'
+    }
+  | {
+      ['event.name']: 'user.login_failed'
+      'user.email'?: string
+      'auth.failure_reason'?: string
+      'login.method'?: 'credentials' | 'oauth' | 'apiKey'
+      'login.failure_reason'?: string
+    }
+  | {
+      ['event.name']: 'user.signup'
+      'user.id'?: string
+      'auth.provider'?: 'credentials' | 'oauth'
+      'auth.failure_reason'?: string
+      'signup.method'?: 'credentials' | 'oauth'
+    }
+  | { ['event.name']: 'user.password_change' }
+  | {
+      ['event.name']: 'user.delete'
+      'user.id'?: string
+      'user.deleted_id'?: string
+      'user.deleted_by'?: 'self' | 'admin'
+      'delete.method'?: 'self' | 'admin'
+    }
+  | { ['event.name']: 'apiKey.revoke'; 'apiKey.id': string }
+  | {
+      ['event.name']: 'bookmark.create'
+      'bookmark.id'?: string
+      'bookmark.type'?: string
+      'bookmark.source'?: string
+      'bookmark.url'?: string
+      'bookmark.domain'?: string
+      'bookmark.asset_type'?: string
+      'bookmark.has_precrawled'?: boolean
+      'bookmark.crawl_priority'?: string
+      'bookmark.already_existed'?: boolean
+    }
+  | { ['event.name']: 'bookmark.delete'; 'bookmark.id'?: string }
+  | {
+      ['event.name']: 'bookmark.archive'
+      'bookmark.id'?: string
+      'bookmark.archived'?: boolean
+    }
+  | {
+      ['event.name']: 'bookmark.favorite'
+      'bookmark.id'?: string
+      'bookmark.favourited'?: boolean
+      'bookmark.favorited'?: boolean
+    }
+  | {
+      ['event.name']: 'bookmark.import'
+      'import.source'?: string
+      'import.count'?: number
+      'import.num_bookmarks'?: number
+    }
+  | { ['event.name']: 'list.create'; 'list.id'?: string }
+  | {
+      ['event.name']: 'list.share'
+      'list.id'?: string
+      'list.public'?: boolean
+    }
+  | { ['event.name']: 'tag.create'; 'tag.id'?: string }
+  | {
+      ['event.name']: 'apiKey.create'
+      'apiKey.id'?: string
+      'apiKey.source'?: 'session' | 'exchange'
+      'apiKey.scopes'?: string[]
+    }
+  | {
+      ['event.name']: 'search.query'
+      'search.has_query'?: boolean
+      'search.mode'?: string
+      'search.degraded'?: boolean
+      'search.results_count'?: number
+    }
+  | { ['event.name']: 'bookmarks.queried' }
+
+export type EventLog = Partial<CommonEventLogFields> & EventLogInternal
+
+export type EventLogType = EventLog['event.name']

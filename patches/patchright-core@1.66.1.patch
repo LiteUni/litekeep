@@ -1,0 +1,39 @@
+diff --git a/lib/coreBundle.js b/lib/coreBundle.js
+index 6edbaad79d7cd17ff5571083fc0ac8af260caba8..507d1f67d4b36196de7bd04cd22c217f7284677a 100644
+--- a/lib/coreBundle.js
++++ b/lib/coreBundle.js
+@@ -42838,6 +42838,8 @@ var init_crBrowser = __esm({
+           return browser;
+         }
+         browser._defaultContext = new CRBrowserContext(browser, void 0, options.persistent);
++        // Remember Chrome's real default browser context so targets in other CDP clients' contexts aren't adopted
++        browser._defaultBrowserContextId = (await session.send("Target.getBrowserContexts").catch(() => ({}))).defaultBrowserContextId;
+         browser._isConnecting = true;
+         try {
+           await Promise.all([
+@@ -42913,8 +42915,25 @@ var init_crBrowser = __esm({
+           });
+           return;
+         }
++        if (targetInfo.type === "shared_worker") {
++          // Shared workers lack request routing, so close our contexts' workers before code runs and detach others
++          if (this._contexts.has(targetInfo.browserContextId)) {
++            this._session.send("Target.closeTarget", { targetId: targetInfo.targetId }).catch(() => {
++            });
++          } else {
++            session.detach().catch(() => {
++            });
++          }
++          return;
++        }
+         let context = this._contexts.get(targetInfo.browserContextId) || null;
+         if (!context) {
++          if (this._defaultBrowserContextId && targetInfo.browserContextId !== this._defaultBrowserContextId) {
++            // Detach targets belonging to another CDP client's context instead of adopting them into _defaultContext
++            session.detach().catch(() => {
++            });
++            return;
++          }
+           context = this._defaultContext;
+         }
+         if (targetInfo.type === "other" && targetInfo.url.startsWith("devtools://devtools") && this._devtools) {

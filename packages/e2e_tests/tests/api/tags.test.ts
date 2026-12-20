@@ -1,302 +1,264 @@
-import { beforeEach, describe, expect, inject, it } from "vitest";
+import { createLitekeepClient } from '@liteuni/litekeep-sdk'
+import { beforeEach, describe, expect, inject, it } from 'vitest'
+import { createTestUser } from '../../utils/api'
 
-import { createKarakeepClient } from "@karakeep/sdk";
-
-import { createTestUser } from "../../utils/api";
-
-describe("Tags API", () => {
-  const port = inject("karakeepPort");
+describe('tags API', () => {
+  const port = inject('litekeepPort')
 
   if (!port) {
-    throw new Error("Missing required environment variables");
+    throw new Error('Missing required environment variables')
   }
 
-  let client: ReturnType<typeof createKarakeepClient>;
-  let apiKey: string;
+  let client: ReturnType<typeof createLitekeepClient>
+  let apiKey: string
 
   beforeEach(async () => {
-    apiKey = await createTestUser();
-    client = createKarakeepClient({
+    apiKey = await createTestUser()
+    client = createLitekeepClient({
       baseUrl: `http://localhost:${port}/api/v1/`,
       headers: {
-        "Content-Type": "application/json",
+        'Content-Type': 'application/json',
         authorization: `Bearer ${apiKey}`,
       },
-    });
-  });
+    })
+  })
 
-  it("should get, update and delete a tag", async () => {
+  it('should get, update and delete a tag', async () => {
     // Create a tag by attaching it to the bookmark
-    const { data: tag } = await client.POST("/tags", {
+    const { data: tag } = await client.POST('/tags', {
       body: {
-        name: "Test Tag",
+        name: 'Test Tag',
       },
-    });
-    expect(tag).toBeDefined();
-    expect(tag!.name).toBe("Test Tag");
+    })
+    expect(tag).toBeDefined()
+    expect(tag!.name).toBe('Test Tag')
 
-    const tagId = tag!.id;
+    const tagId = tag!.id
 
     // Get the tag
-    const { data: retrievedTag, response: getResponse } = await client.GET(
-      "/tags/{tagId}",
-      {
-        params: {
-          path: {
-            tagId,
-          },
+    const { data: retrievedTag, response: getResponse } = await client.GET('/tags/{tagId}', {
+      params: {
+        path: {
+          tagId,
         },
       },
-    );
+    })
 
-    expect(getResponse.status).toBe(200);
-    expect(retrievedTag!.id).toBe(tagId);
-    expect(retrievedTag!.name).toBe("Test Tag");
+    expect(getResponse.status).toBe(200)
+    expect(retrievedTag!.id).toBe(tagId)
+    expect(retrievedTag!.name).toBe('Test Tag')
 
     // Update the tag
-    const { data: updatedTag, response: updateResponse } = await client.PATCH(
-      "/tags/{tagId}",
-      {
-        params: {
-          path: {
-            tagId,
-          },
-        },
-        body: {
-          name: "Updated Tag",
+    const { data: updatedTag, response: updateResponse } = await client.PATCH('/tags/{tagId}', {
+      params: {
+        path: {
+          tagId,
         },
       },
-    );
+      body: {
+        name: 'Updated Tag',
+      },
+    })
 
-    expect(updateResponse.status).toBe(200);
-    expect(updatedTag!.name).toBe("Updated Tag");
+    expect(updateResponse.status).toBe(200)
+    expect(updatedTag!.name).toBe('Updated Tag')
 
     // Delete the tag
-    const { response: deleteResponse } = await client.DELETE("/tags/{tagId}", {
+    const { response: deleteResponse } = await client.DELETE('/tags/{tagId}', {
       params: {
         path: {
           tagId,
         },
       },
-    });
+    })
 
-    expect(deleteResponse.status).toBe(204);
+    expect(deleteResponse.status).toBe(204)
 
     // Verify it's deleted
-    const { response: getDeletedResponse } = await client.GET("/tags/{tagId}", {
+    const { response: getDeletedResponse } = await client.GET('/tags/{tagId}', {
       params: {
         path: {
           tagId,
         },
       },
-    });
+    })
 
-    expect(getDeletedResponse.status).toBe(404);
-  });
+    expect(getDeletedResponse.status).toBe(404)
+  })
 
-  it("should manage bookmarks with a tag", async () => {
+  it('should manage bookmarks with a tag', async () => {
     // Create a bookmark first
-    const { data: firstBookmark } = await client.POST("/bookmarks", {
+    const { data: firstBookmark } = await client.POST('/bookmarks', {
       body: {
-        type: "text",
-        title: "Test Bookmark",
-        text: "This is a test bookmark",
+        type: 'text',
+        title: 'Test Bookmark',
+        text: 'This is a test bookmark',
       },
-    });
+    })
 
     // Create a tag by attaching it to the bookmark
-    const { data: addTagResponse } = await client.POST(
-      "/bookmarks/{bookmarkId}/tags",
-      {
-        params: {
-          path: {
-            bookmarkId: firstBookmark!.id,
-          },
-        },
-        body: {
-          tags: [{ tagName: "Test Tag" }],
+    const { data: addTagResponse } = await client.POST('/bookmarks/{bookmarkId}/tags', {
+      params: {
+        path: {
+          bookmarkId: firstBookmark!.id,
         },
       },
-    );
+      body: {
+        tags: [{ tagName: 'Test Tag' }],
+      },
+    })
 
-    const tagId = addTagResponse!.attached[0];
+    const tagId = addTagResponse!.attached[0]
 
     // Add tag to another bookmark
-    const { data: secondBookmark } = await client.POST("/bookmarks", {
+    const { data: secondBookmark } = await client.POST('/bookmarks', {
       body: {
-        type: "text",
-        title: "Second Bookmark",
-        text: "This is another test bookmark",
+        type: 'text',
+        title: 'Second Bookmark',
+        text: 'This is another test bookmark',
       },
-    });
+    })
 
-    const { data: addSecondTagResponse, response: addResponse } =
-      await client.POST("/bookmarks/{bookmarkId}/tags", {
-        params: {
-          path: {
-            bookmarkId: secondBookmark!.id,
-          },
+    const { data: addSecondTagResponse, response: addResponse } = await client.POST('/bookmarks/{bookmarkId}/tags', {
+      params: {
+        path: {
+          bookmarkId: secondBookmark!.id,
         },
-        body: {
-          tags: [{ tagId }],
-        },
-      });
+      },
+      body: {
+        tags: [{ tagId }],
+      },
+    })
 
-    expect(addResponse.status).toBe(200);
-    expect(addSecondTagResponse!.attached.length).toBe(1);
+    expect(addResponse.status).toBe(200)
+    expect(addSecondTagResponse!.attached.length).toBe(1)
 
     // Get bookmarks with tag
-    const { data: taggedBookmarks, response: getResponse } = await client.GET(
-      "/tags/{tagId}/bookmarks",
-      {
-        params: {
-          path: {
-            tagId,
-          },
+    const { data: taggedBookmarks, response: getResponse } = await client.GET('/tags/{tagId}/bookmarks', {
+      params: {
+        path: {
+          tagId,
         },
       },
-    );
+    })
 
-    expect(getResponse.status).toBe(200);
-    expect(taggedBookmarks!.bookmarks.length).toBe(2);
-    expect(taggedBookmarks!.bookmarks.map((b) => b.id)).toContain(
-      firstBookmark!.id,
-    );
-    expect(taggedBookmarks!.bookmarks.map((b) => b.id)).toContain(
-      secondBookmark!.id,
-    );
+    expect(getResponse.status).toBe(200)
+    expect(taggedBookmarks!.bookmarks.length).toBe(2)
+    expect(taggedBookmarks!.bookmarks.map(b => b.id)).toContain(firstBookmark!.id)
+    expect(taggedBookmarks!.bookmarks.map(b => b.id)).toContain(secondBookmark!.id)
 
     // Remove tag from first bookmark
-    const { response: removeResponse } = await client.DELETE(
-      "/bookmarks/{bookmarkId}/tags",
-      {
-        params: {
-          path: {
-            bookmarkId: firstBookmark!.id,
-          },
-        },
-        body: {
-          tags: [{ tagId }],
+    const { response: removeResponse } = await client.DELETE('/bookmarks/{bookmarkId}/tags', {
+      params: {
+        path: {
+          bookmarkId: firstBookmark!.id,
         },
       },
-    );
+      body: {
+        tags: [{ tagId }],
+      },
+    })
 
-    expect(removeResponse.status).toBe(200);
+    expect(removeResponse.status).toBe(200)
 
     // Verify tag is still on second bookmark
-    const { data: updatedTaggedBookmarks } = await client.GET(
-      "/tags/{tagId}/bookmarks",
-      {
-        params: {
-          path: {
-            tagId,
-          },
+    const { data: updatedTaggedBookmarks } = await client.GET('/tags/{tagId}/bookmarks', {
+      params: {
+        path: {
+          tagId,
         },
       },
-    );
+    })
 
-    expect(updatedTaggedBookmarks!.bookmarks.length).toBe(1);
-    expect(updatedTaggedBookmarks!.bookmarks[0].id).toBe(secondBookmark!.id);
-  });
+    expect(updatedTaggedBookmarks!.bookmarks.length).toBe(1)
+    expect(updatedTaggedBookmarks!.bookmarks[0].id).toBe(secondBookmark!.id)
+  })
 
-  it("should paginate through tags", async () => {
+  it('should paginate through tags', async () => {
     // Create multiple tags
-    const tagNames = ["Tag A", "Tag B", "Tag C", "Tag D", "Tag E"];
-    const createdTags = [];
+    const tagNames = ['Tag A', 'Tag B', 'Tag C', 'Tag D', 'Tag E']
+    const createdTags = []
 
     for (const name of tagNames) {
-      const { data: tag } = await client.POST("/tags", {
+      const { data: tag } = await client.POST('/tags', {
         body: { name },
-      });
-      createdTags.push(tag!);
+      })
+      createdTags.push(tag!)
     }
 
     // Test pagination with limit of 2
-    const { data: firstPage, response: firstResponse } = await client.GET(
-      "/tags",
-      {
-        params: {
-          query: {
-            limit: 2,
-          },
-        },
-      },
-    );
-
-    expect(firstResponse.status).toBe(200);
-    expect(firstPage!.tags.length).toBe(2);
-    expect(firstPage!.nextCursor).toBeDefined();
-
-    // Get second page using cursor
-    const { data: secondPage, response: secondResponse } = await client.GET(
-      "/tags",
-      {
-        params: {
-          query: {
-            limit: 2,
-            cursor: firstPage!.nextCursor!,
-          },
-        },
-      },
-    );
-
-    expect(secondResponse.status).toBe(200);
-    expect(secondPage!.tags.length).toBe(2);
-    expect(secondPage!.nextCursor).toBeDefined();
-
-    // Get third page
-    const { data: thirdPage, response: thirdResponse } = await client.GET(
-      "/tags",
-      {
-        params: {
-          query: {
-            limit: 2,
-            cursor: secondPage!.nextCursor!,
-          },
-        },
-      },
-    );
-
-    expect(thirdResponse.status).toBe(200);
-    expect(thirdPage!.tags.length).toBe(1); // Only one tag remaining
-    expect(thirdPage!.nextCursor).toBeNull(); // No more pages
-
-    // Verify all tags are accounted for across pages
-    const allPagedTags = [
-      ...firstPage!.tags,
-      ...secondPage!.tags,
-      ...thirdPage!.tags,
-    ];
-    expect(allPagedTags.length).toBe(5);
-
-    // Verify all created tags are included
-    const allPagedTagIds = allPagedTags.map((tag) => tag.id);
-    const createdTagIds = createdTags.map((tag) => tag.id);
-    expect(allPagedTagIds.sort()).toEqual(createdTagIds.sort());
-  });
-
-  it("Invalid cursor should return 400", async () => {
-    const { response } = await client.GET("/tags", {
+    const { data: firstPage, response: firstResponse } = await client.GET('/tags', {
       params: {
         query: {
           limit: 2,
-          cursor: "{}",
         },
       },
-    });
-    expect(response.status).toBe(400);
-  });
+    })
 
-  it("Listing without args returns all tags", async () => {
-    const tagNames = ["Tag A", "Tag B", "Tag C", "Tag D", "Tag E"];
+    expect(firstResponse.status).toBe(200)
+    expect(firstPage!.tags.length).toBe(2)
+    expect(firstPage!.nextCursor).toBeDefined()
+
+    // Get second page using cursor
+    const { data: secondPage, response: secondResponse } = await client.GET('/tags', {
+      params: {
+        query: {
+          limit: 2,
+          cursor: firstPage!.nextCursor!,
+        },
+      },
+    })
+
+    expect(secondResponse.status).toBe(200)
+    expect(secondPage!.tags.length).toBe(2)
+    expect(secondPage!.nextCursor).toBeDefined()
+
+    // Get third page
+    const { data: thirdPage, response: thirdResponse } = await client.GET('/tags', {
+      params: {
+        query: {
+          limit: 2,
+          cursor: secondPage!.nextCursor!,
+        },
+      },
+    })
+
+    expect(thirdResponse.status).toBe(200)
+    expect(thirdPage!.tags.length).toBe(1) // Only one tag remaining
+    expect(thirdPage!.nextCursor).toBeNull() // No more pages
+
+    // Verify all tags are accounted for across pages
+    const allPagedTags = [...firstPage!.tags, ...secondPage!.tags, ...thirdPage!.tags]
+    expect(allPagedTags.length).toBe(5)
+
+    // Verify all created tags are included
+    const allPagedTagIds = allPagedTags.map(tag => tag.id)
+    const createdTagIds = createdTags.map(tag => tag.id)
+    expect(allPagedTagIds.sort()).toEqual(createdTagIds.sort())
+  })
+
+  it('invalid cursor should return 400', async () => {
+    const { response } = await client.GET('/tags', {
+      params: {
+        query: {
+          limit: 2,
+          cursor: '{}',
+        },
+      },
+    })
+    expect(response.status).toBe(400)
+  })
+
+  it('listing without args returns all tags', async () => {
+    const tagNames = ['Tag A', 'Tag B', 'Tag C', 'Tag D', 'Tag E']
 
     for (const name of tagNames) {
-      await client.POST("/tags", {
+      await client.POST('/tags', {
         body: { name },
-      });
+      })
     }
 
-    const { data } = await client.GET("/tags");
-    expect(data?.tags).toHaveLength(tagNames.length);
-  });
-});
+    const { data } = await client.GET('/tags')
+    expect(data?.tags).toHaveLength(tagNames.length)
+  })
+})

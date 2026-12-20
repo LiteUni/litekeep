@@ -1,13 +1,4 @@
-import path from "node:path";
-import {
-  buildDBClient,
-  SqliteQueue as LQ,
-  Runner as LQRunner,
-  migrateDB,
-  RetryAfterError,
-} from "liteque";
-
-import type { PluginProvider } from "@karakeep/shared/plugins";
+import type { PluginProvider } from '@liteuni/litekeep-shared/plugins'
 import type {
   DequeuedJob,
   EnqueueOptions,
@@ -17,60 +8,60 @@ import type {
   Runner,
   RunnerFuncs,
   RunnerOptions,
-} from "@karakeep/shared/queueing";
-import serverConfig from "@karakeep/shared/config";
-import {
-  QueueRetryAfterError,
-  queueOptionsEqual,
-} from "@karakeep/shared/queueing";
+} from '@liteuni/litekeep-shared/queueing'
+import path from 'node:path'
+import serverConfig from '@liteuni/litekeep-shared/config'
+import { QueueRetryAfterError, queueOptionsEqual } from '@liteuni/litekeep-shared/queueing'
+import { buildDBClient, SqliteQueue as LQ, Runner as LQRunner, migrateDB, RetryAfterError } from 'liteque'
 
 class LitequeQueueWrapper<T> implements Queue<T> {
-  constructor(
-    private readonly _name: string,
-    private readonly lq: LQ<T>,
-    public readonly opts: QueueOptions,
-  ) {}
+  private readonly _name: string
+  private readonly lq: LQ<T>
+  readonly opts: QueueOptions
 
-  ensureInit(): Promise<void> {
-    return Promise.resolve();
+  constructor(name: string, lq: LQ<T>, opts: QueueOptions) {
+    this._name = name
+    this.lq = lq
+    this.opts = opts
+  }
+
+  async ensureInit(): Promise<void> {
+    return Promise.resolve()
   }
 
   name(): string {
-    return this._name;
+    return this._name
   }
 
-  async enqueue(
-    payload: T,
-    options?: EnqueueOptions,
-  ): Promise<string | undefined> {
-    const job = await this.lq.enqueue(payload, options);
+  async enqueue(payload: T, options?: EnqueueOptions): Promise<string | undefined> {
+    const job = await this.lq.enqueue(payload, options)
     // liteque returns a Job with numeric id
-    return job ? String(job.id) : undefined;
+    return job ? String(job.id) : undefined
   }
 
   async stats() {
-    return this.lq.stats();
+    return this.lq.stats()
   }
 
   async cancelAllNonRunning(): Promise<number> {
-    return this.lq.cancelAllNonRunning();
+    return this.lq.cancelAllNonRunning()
   }
 
-  // Internal accessor for runner
+  /** Internal accessor for runner */
   get _impl(): LQ<T> {
-    return this.lq;
+    return this.lq
   }
 }
 
 class LitequeQueueClient implements QueueClient {
-  private db = buildDBClient(path.join(serverConfig.dataDir, "queue.db"), {
+  private db = buildDBClient(path.join(serverConfig.dataDir, 'queue.db'), {
     walEnabled: serverConfig.database.walMode,
-  });
+  })
 
-  private queues = new Map<string, LitequeQueueWrapper<unknown>>();
+  private queues = new Map<string, LitequeQueueWrapper<unknown>>()
 
   async prepare(): Promise<void> {
-    migrateDB(this.db);
+    migrateDB(this.db)
   }
 
   async start(): Promise<void> {
@@ -78,47 +69,43 @@ class LitequeQueueClient implements QueueClient {
   }
 
   createQueue<T>(name: string, options: QueueOptions): Queue<T> {
-    const existing = this.queues.get(name);
+    const existing = this.queues.get(name)
     if (existing) {
       if (!queueOptionsEqual(existing.opts, options)) {
-        throw new Error(`Queue ${name} already exists with different options`);
+        throw new Error(`Queue ${name} already exists with different options`)
       }
-      return existing as LitequeQueueWrapper<T>;
+      return existing
     }
     const lq = new LQ<T>(name, this.db, {
       defaultJobArgs: { numRetries: options.defaultJobArgs.numRetries },
       keepFailedJobs: options.keepFailedJobs,
-    });
-    const wrapper = new LitequeQueueWrapper<T>(name, lq, options);
-    this.queues.set(name, wrapper);
-    return wrapper;
+    })
+    const wrapper = new LitequeQueueWrapper<T>(name, lq, options)
+    this.queues.set(name, wrapper)
+    return wrapper
   }
 
-  createRunner<T, R = void>(
-    queue: Queue<T>,
-    funcs: RunnerFuncs<T, R>,
-    opts: RunnerOptions<T>,
-  ): Runner<T> {
-    const name = queue.name();
-    let wrapper = this.queues.get(name);
+  createRunner<T, R = void>(queue: Queue<T>, funcs: RunnerFuncs<T, R>, opts: RunnerOptions<T>): Runner<T> {
+    const name = queue.name()
+    const wrapper = this.queues.get(name)
     if (!wrapper) {
-      throw new Error(`Queue ${name} not found`);
+      throw new Error(`Queue ${name} not found`)
     }
 
     // Wrap the run function to translate QueueRetryAfterError to liteque's RetryAfterError
     const wrappedRun = async (job: DequeuedJob<T>): Promise<R> => {
       try {
-        return await funcs.run(job);
+        return await funcs.run(job)
       } catch (error) {
         if (error instanceof QueueRetryAfterError) {
           // Translate to liteque's native RetryAfterError
           // This will cause liteque to retry after the delay without counting against attempts
-          throw new RetryAfterError(error.delayMs);
+          throw new RetryAfterError(error.delayMs)
         }
         // Re-throw any other errors
-        throw error;
+        throw error
       }
-    };
+    }
 
     const runner = new LQRunner<T, R>(
       wrapper._impl,
@@ -133,13 +120,13 @@ class LitequeQueueClient implements QueueClient {
         concurrency: opts.concurrency,
         validator: opts.validator,
       },
-    );
+    )
 
     return {
-      run: () => runner.run(),
+      run: async () => runner.run(),
       stop: () => runner.stop(),
-      runUntilEmpty: () => runner.runUntilEmpty(),
-    };
+      runUntilEmpty: async () => runner.runUntilEmpty(),
+    }
   }
 
   async shutdown(): Promise<void> {
@@ -148,13 +135,13 @@ class LitequeQueueClient implements QueueClient {
 }
 
 export class LitequeQueueProvider implements PluginProvider<QueueClient> {
-  private client: QueueClient | null = null;
+  private client: QueueClient | null = null
 
   async getClient(): Promise<QueueClient | null> {
     if (!this.client) {
-      const client = new LitequeQueueClient();
-      this.client = client;
+      const client = new LitequeQueueClient()
+      this.client = client
     }
-    return this.client;
+    return this.client
   }
 }

@@ -1,28 +1,19 @@
-import { defineConfig } from "tsdown";
+import { defineConfig } from 'tsdown'
 
 export default defineConfig({
-  entry: [
-    "index.ts",
-    "scripts/parseHtmlSubprocess.ts",
-    "scripts/parsePdfSubprocess.ts",
-  ],
-  format: ["esm"],
-  target: "node22",
-  outDir: "dist",
+  entry: ['index.ts', 'scripts/parseHtmlSubprocess.ts', 'scripts/parsePdfSubprocess.ts'],
+  format: 'esm',
+  target: 'node22',
+  outDir: 'dist',
+  fixedExtension: false,
   clean: true,
   minify: false,
   sourcemap: true,
-  platform: "node",
+  platform: 'node',
   shims: true,
-  external: [
-    // Keep native binaries external (transitive deps of bundled workspace packages)
-    "better-sqlite3",
-    "liteque",
-    // Loads its WASM file relative to its own directory
-    /^tiktoken/,
-  ],
-  noExternal: [
-    // Bundle workspace packages (since they're not published to npm)
-    /^@karakeep\//,
-  ],
-});
+  deps: {
+    alwaysBundle: [/^@liteuni\/litekeep-/],
+    neverBundle: ['better-sqlite3', 'liteque', 'sharp', /^tiktoken/],
+    onlyBundle: false,
+  },
+})

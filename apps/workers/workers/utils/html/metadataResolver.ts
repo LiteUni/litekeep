@@ -1,10 +1,10 @@
 // Merging of the metadata parsed from the browser render with the metadata of
 // the preflight HTTP probe.
-import type { ParseSubprocessOutput } from "./parseHtmlSubprocessIpc";
-import { isBareRootUrl } from "./url";
+import type { ParseSubprocessOutput } from './parseHtmlSubprocessIpc'
+import { isBareRootUrl } from './url'
 
 function normalizeHostForRedirectCheck(hostname: string): string {
-  return hostname.toLowerCase().replace(/^(?:www|m)\./, "");
+  return hostname.toLowerCase().replace(/^(?:www|m)\./, '')
 }
 
 /**
@@ -13,27 +13,20 @@ function normalizeHostForRedirectCheck(hostname: string): string {
  * bounced to `/`). In that case the preflight probe often still holds the
  * specific page's metadata while the render only reflects the generic homepage.
  */
-export function isDeepPathRedirectedToRoot(
-  requestedUrl: string,
-  finalUrl: string,
-): boolean {
+export function isDeepPathRedirectedToRoot(requestedUrl: string, finalUrl: string): boolean {
   if (!requestedUrl || !finalUrl || requestedUrl === finalUrl) {
-    return false;
+    return false
   }
   try {
-    const requested = new URL(requestedUrl);
-    const final = new URL(finalUrl);
-    if (
-      normalizeHostForRedirectCheck(requested.hostname) !==
-      normalizeHostForRedirectCheck(final.hostname)
-    ) {
-      return false;
+    const requested = new URL(requestedUrl)
+    const final = new URL(finalUrl)
+    if (normalizeHostForRedirectCheck(requested.hostname) !== normalizeHostForRedirectCheck(final.hostname)) {
+      return false
     }
-    const requestedIsDeep =
-      requested.pathname !== "/" && requested.pathname !== "";
-    return requestedIsDeep && isBareRootUrl(final);
+    const requestedIsDeep = requested.pathname !== '/' && requested.pathname !== ''
+    return requestedIsDeep && isBareRootUrl(final)
   } catch {
-    return false;
+    return false
   }
 }
 
@@ -44,7 +37,7 @@ export interface ResolveMetadataOptions {
    * leaking challenge copy ("Just a moment...", "Are you a robot?") into
    * fields the preflight probe didn't supply.
    */
-  discardRender?: boolean;
+  discardRender?: boolean
 }
 
 /**
@@ -57,14 +50,14 @@ export interface ResolveMetadataOptions {
  * cleared so challenge copy never lands in the bookmark.
  */
 export function resolveMetadata(
-  renderMeta: ParseSubprocessOutput["metadata"],
-  probeMeta: ParseSubprocessOutput["metadata"] | null,
+  renderMeta: ParseSubprocessOutput['metadata'],
+  probeMeta: ParseSubprocessOutput['metadata'] | null,
   preferProbe: boolean,
   options?: ResolveMetadataOptions,
-): ParseSubprocessOutput["metadata"] {
-  if (options?.discardRender) {
+): ParseSubprocessOutput['metadata'] {
+  if (options?.discardRender === true) {
     const fromProbe = (value: string | null | undefined): string | null =>
-      value || null;
+      value !== undefined && value !== null && value.length > 0 ? value : null
     return {
       title: fromProbe(probeMeta?.title),
       description: fromProbe(probeMeta?.description),
@@ -74,15 +67,15 @@ export function resolveMetadata(
       publisher: fromProbe(probeMeta?.publisher),
       datePublished: fromProbe(probeMeta?.datePublished),
       dateModified: fromProbe(probeMeta?.dateModified),
-    };
+    }
   }
   if (!probeMeta) {
-    return renderMeta;
+    return renderMeta
   }
-  const pick = (
-    render: string | null | undefined,
-    probe: string | null | undefined,
-  ): string | null => (preferProbe ? probe || render : render || probe) || null;
+  const nonEmpty = (value: string | null | undefined): string | null =>
+    value !== undefined && value !== null && value.length > 0 ? value : null
+  const pick = (render: string | null | undefined, probe: string | null | undefined): string | null =>
+    preferProbe ? (nonEmpty(probe) ?? nonEmpty(render)) : (nonEmpty(render) ?? nonEmpty(probe))
   return {
     ...renderMeta,
     title: pick(renderMeta.title, probeMeta.title),
@@ -93,5 +86,5 @@ export function resolveMetadata(
     publisher: pick(renderMeta.publisher, probeMeta.publisher),
     datePublished: pick(renderMeta.datePublished, probeMeta.datePublished),
     dateModified: pick(renderMeta.dateModified, probeMeta.dateModified),
-  };
+  }
 }

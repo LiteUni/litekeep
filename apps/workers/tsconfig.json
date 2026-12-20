@@ -1,14 +1,12 @@
 {
-  "$schema": "https://json.schemastore.org/tsconfig",
-  "extends": "@karakeep/tsconfig/node.json",
-  "include": ["**/*.ts"],
-  "exclude": ["node_modules"],
+  "extends": "../../tsconfig.base.json",
   "compilerOptions": {
-    "tsBuildInfoFile": "node_modules/.cache/tsbuildinfo.json",
-    // @ghostery/adblocker-playwright only imports "playwright" for its type
-    // declarations; point them at patchright (same API) so it accepts our pages.
+    "tsBuildInfoFile": "./node_modules/.tmp/tsconfig.tsbuildinfo",
+    "types": ["node"],
     "paths": {
       "playwright": ["../../node_modules/patchright"]
     }
-  }
+  },
+  "include": ["**/*.ts"],
+  "exclude": ["node_modules", "dist"]
 }

@@ -1,9 +1,5 @@
-import { z } from "zod";
-
-import {
-  zReaderViewReasonSchema,
-  zReaderViewStatusSchema,
-} from "@karakeep/shared/types/bookmarks";
+import { zReaderViewReasonSchema, zReaderViewStatusSchema } from '@liteuni/litekeep-shared/schemas/bookmarks'
+import { z } from 'zod'
 
 export const parseSubprocessInputSchema = z.object({
   // Path to a temp file containing the HTML to parse. The parent process
@@ -14,7 +10,7 @@ export const parseSubprocessInputSchema = z.object({
   // When true, only run metadata extraction and skip the (expensive)
   // readable-content extraction. `readableContent` will be null.
   metadataOnly: z.boolean().optional(),
-});
+})
 
 export const parseSubprocessMetadataSchema = z.looseObject({
   title: z.string().nullish(),
@@ -25,7 +21,7 @@ export const parseSubprocessMetadataSchema = z.looseObject({
   publisher: z.string().nullish(),
   datePublished: z.string().nullish(),
   dateModified: z.string().nullish(),
-});
+})
 
 export const parseSubprocessOutputSchema = z.object({
   metadata: parseSubprocessMetadataSchema,
@@ -39,13 +35,12 @@ export const parseSubprocessOutputSchema = z.object({
       classifierVersion: z.number().int().positive(),
     })
     .nullable(),
-});
+})
 
 export const parseSubprocessErrorSchema = z.object({
   error: z.string(),
   stack: z.string().optional(),
-});
+})
 
-export type ParseSubprocessInput = z.infer<typeof parseSubprocessInputSchema>;
-export type ParseSubprocessOutput = z.infer<typeof parseSubprocessOutputSchema>;
-export type ParseSubprocessError = z.infer<typeof parseSubprocessErrorSchema>;
+export type ParseSubprocessOutput = z.infer<typeof parseSubprocessOutputSchema>
+export type ParseSubprocessError = z.infer<typeof parseSubprocessErrorSchema>

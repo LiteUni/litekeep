@@ -1,14 +1,14 @@
-// Must load before @karakeep/shared/config, which parses process.env at import time.
-import "dotenv/config";
-
-import { migrate } from "drizzle-orm/better-sqlite3/migrator";
-
-import serverConfig from "@karakeep/shared/config";
-
-import { db } from "./drizzle";
+import path from 'node:path'
+import serverConfig from '@liteuni/litekeep-shared/config'
+import logger from '@liteuni/litekeep-shared/logger'
+import { migrate } from 'drizzle-orm/better-sqlite3/migrator'
+import { db } from './drizzle'
+import 'dotenv/config'
 
 if (serverConfig.degradedMode) {
-  console.log("Skipping database migrations in degraded mode");
+  logger.info('Skipping database migrations in degraded mode')
 } else {
-  migrate(db, { migrationsFolder: "./drizzle" });
+  migrate(db, {
+    migrationsFolder: path.resolve(import.meta.dirname, './drizzle'),
+  })
 }

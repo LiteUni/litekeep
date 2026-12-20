@@ -3,31 +3,20 @@ Dockerfile
 **/node_modules
 npm-debug.log
 README.md
-**/.next
 **/*.db
 **/.env*
-.turbo
 .git
 ./data
 
 # Files that don't need to be included in the Docker image
 .github
-docs
-kubernetes
-charts
-apps/mobile
-apps/landing
-apps/browser-extension
 packages/e2e_tests
-packages/benchmarks
+apps/browser-extension
 tools/compare-models
 tools/seed-snapshot
 snapshots
 
-# Aider
-.aider*
-
-# next.js
-.next/
+# Build outputs
+**/dist
 out/
-.claude/worktrees
+.aider*
